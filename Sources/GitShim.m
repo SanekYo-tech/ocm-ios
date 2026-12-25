@@ -106,7 +106,7 @@ static NSString *shortOID(const git_oid *oid) {
 
 // iOS exposes the same container as /var/... and /private/var/...; make them equal.
 static NSString *normalizedPath(NSString *path) {
-    NSString *p = [NSURL fileURLWithPath:path].standardizedFileURL.path;
+    NSString *p = [NSURL fileURLWithPath:path].standardizedURL.path;
     if ([p hasPrefix:@"/private/"]) p = [p substringFromIndex:9];
     return p;
 }
