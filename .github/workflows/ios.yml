@@ -46,9 +46,9 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Cache BoringSSL
+      - name: Restore BoringSSL cache
         id: bssl
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             Vendor/BoringSSL.xcframework
@@ -56,6 +56,7 @@ jobs:
           key: boringssl-629a0ef2-macos-${{ hashFiles('scripts/build_boringssl_ios.sh', 'scripts/make_xcframework.sh', 'scripts/BoringSSL-Info.plist') }}
 
       - name: Build BoringSSL
+        id: bsslbuild
         if: steps.bssl.outputs.cache-hit != 'true'
         run: |
           chmod +x scripts/build_boringssl_ios.sh scripts/make_xcframework.sh
@@ -94,6 +95,7 @@ jobs:
             -sdk iphoneos \
             -archivePath "$ARCHIVE" \
             -derivedDataPath "$DERIVED" \
+            -IDEBuildingContinueBuildingAfterErrors=YES \
             MARKETING_VERSION="$VERSION" \
             CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
             CODE_SIGNING_ALLOWED=NO \
@@ -163,6 +165,17 @@ jobs:
             ${{ env.SHA_PATH }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Save BoringSSL cache
+        # Also runs after a failed build, as long as BoringSSL itself was built:
+        # a broken commit must not cost the BoringSSL build time again.
+        if: always() && steps.bssl.outputs.cache-hit != 'true' && steps.bsslbuild.conclusion == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            Vendor/BoringSSL.xcframework
+            Vendor/BoringSSL/include
+          key: ${{ steps.bssl.outputs.cache-primary-key }}
 
       - name: Publish release
         # Only real pushes to main may publish; branch and PR builds are test builds.
