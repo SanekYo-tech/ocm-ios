@@ -1,0 +1,24 @@
+name: ShellCore tests
+on:
+  push:
+    branches: [main, 'refactor/**']
+    paths: ['Packages/ShellCore/**', '.github/workflows/shellcore.yml']
+  pull_request:
+    paths: ['Packages/ShellCore/**', '.github/workflows/shellcore.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: shellcore-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Swift
+        run: swift --version
+      - name: Test
+        working-directory: Packages/ShellCore
+        run: swift test --parallel
