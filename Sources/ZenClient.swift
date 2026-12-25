@@ -33,16 +33,161 @@ struct ZenResult {
     var toolCalls: [ZenToolCall] = []
     var usage: [String: Any] = [:]
     var cost: Double = 0
+    /// The model stopped at `max_tokens`; a note about it was appended to `text`.
+    var truncated = false
 }
 
 struct ZenError: Error {
     let status: Int
     let message: String
+    /// The request was stopped by the user (Stop button), not by the provider.
+    var cancelled = false
+    /// Quota and limit errors are recognised by status and explicit phrases only:
+    /// the bare word "limit" also appears in unrelated messages.
     var isQuota: Bool {
-        message.lowercased().contains("free usage") ||
-        message.lowercased().contains("quota") ||
-        message.lowercased().contains("limit") ||
-        status == 429
+        if status == 429 { return true }
+        let lower = message.lowercased()
+        return ["rate limit", "quota", "free usage", "insufficient", "context"].contains { lower.contains($0) }
+    }
+}
+
+/// Incremental parser for the OpenAI-style SSE stream used by both the paid
+/// (URLSession) and the free (BoringSSL) path. Feed it raw bytes as they
+/// arrive; it reports every text/reasoning fragment through `onDelta` and
+/// `finish()` returns the assembled result.
+private final class ZenSSEParser {
+    private let status: Int
+    private let onDelta: (String, String) -> Void
+    private var pending: [UInt8] = []
+    private var scanned = 0
+    private var result = ZenResult()
+    private var calls: [Int: (id: String, name: String, args: String)] = [:]
+    private var usage: [String: Any] = [:]
+    private var finishReason: String?
+    private var failure: Error?
+
+    /// Set once the stream carried an error object; later chunks are ignored.
+    var failed: Bool { failure != nil }
+
+    init(status: Int, onDelta: @escaping (String, String) -> Void) {
+        self.status = status
+        self.onDelta = onDelta
+    }
+
+    /// Feeds raw bytes. Lines are split on the byte level, so a multi-byte
+    /// UTF-8 sequence cut across chunks is only decoded once its line is complete.
+    /// An error object in the stream is remembered and thrown by `finish()`.
+    func feed(_ data: Data) {
+        guard failure == nil else { return }
+        pending.append(contentsOf: data)
+        var lineStart = 0
+        var index = scanned
+        while index < pending.count {
+            if pending[index] == 0x0A {
+                do {
+                    try consume(Array(pending[lineStart..<index]))
+                } catch {
+                    failure = error
+                    pending.removeAll()
+                    scanned = 0
+                    return
+                }
+                lineStart = index + 1
+            }
+            index += 1
+        }
+        if lineStart > 0 { pending.removeFirst(lineStart) }
+        scanned = pending.count
+    }
+
+    /// Finishes the stream: parses the last unterminated line, flags a response
+    /// cut off by `max_tokens` and builds the tool calls.
+    func finish() throws -> ZenResult {
+        if failure == nil, !pending.isEmpty {
+            let rest = pending
+            pending.removeAll()
+            scanned = 0
+            do {
+                try consume(rest)
+            } catch {
+                failure = error
+            }
+        }
+        if let failure { throw failure }
+        if finishReason == "length" {
+            let note = "\n\n— Ответ обрезан: достигнут лимит длины ответа. Отправьте «продолжай», чтобы продолжить."
+            result.text += note
+            result.truncated = true
+            onDelta("text", note)
+        }
+        if !usage.isEmpty {
+            var tokens: [String: Any] = [
+                "input": usage["prompt_tokens"] as? Int ?? 0,
+                "output": usage["completion_tokens"] as? Int ?? 0,
+                "reasoning": 0,
+                "cache": ["read": 0, "write": 0]
+            ]
+            if let opencode = usage["opencode"] as? [String: Any],
+               let t = opencode["tokens"] as? [String: Any] {
+                tokens["reasoning"] = t["reasoning"] as? Int ?? 0
+                tokens["cache"] = [
+                    "read": t["cache_read"] as? Int ?? 0,
+                    "write": t["cache_write_5m"] as? Int ?? 0
+                ]
+            }
+            result.usage = tokens
+        }
+        result.toolCalls = calls.keys.sorted().compactMap { idx in
+            guard let c = calls[idx], !c.name.isEmpty else { return nil }
+            return ZenToolCall(id: c.id.isEmpty ? newID("call_") : c.id, name: c.name, arguments: c.args)
+        }
+        return result
+    }
+
+    private func consume(_ lineBytes: [UInt8]) throws {
+        var line = String(decoding: lineBytes, as: UTF8.self)
+        if line.hasSuffix("\r") { line.removeLast() }
+        guard line.hasPrefix("data:") else { return }
+        let raw = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+        if raw.isEmpty || raw == "[DONE]" { return }
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else { return }
+
+        if let err = obj["error"] as? [String: Any] {
+            let msg = err["message"] as? String ?? err["type"] as? String ?? "Ошибка модели"
+            throw ZenError(status: status, message: msg)
+        }
+        if let u = obj["usage"] as? [String: Any] {
+            usage = u
+            if let c = u["cost"] as? Double { result.cost = c }
+            else if let c = u["cost"] as? Int { result.cost = Double(c) }
+        }
+        guard let choices = obj["choices"] as? [[String: Any]],
+              let first = choices.first else { return }
+        let delta = first["delta"] as? [String: Any] ?? [:]
+        if let text = delta["content"] as? String, !text.isEmpty {
+            result.text += text
+            onDelta("text", text)
+        }
+        if let r = delta["reasoning_content"] as? String, !r.isEmpty {
+            result.reasoning += r
+            onDelta("reasoning", r)
+        } else if let r = delta["reasoning"] as? String, !r.isEmpty {
+            result.reasoning += r
+            onDelta("reasoning", r)
+        }
+        if let toolCalls = delta["tool_calls"] as? [[String: Any]] {
+            for tc in toolCalls {
+                let idx = tc["index"] as? Int ?? 0
+                var cur = calls[idx] ?? ("", "", "")
+                if let id = tc["id"] as? String, !id.isEmpty { cur.id = id }
+                if let fn = tc["function"] as? [String: Any] {
+                    if let n = fn["name"] as? String, !n.isEmpty { cur.name += n }
+                    if let a = fn["arguments"] as? String { cur.args += a }
+                }
+                calls[idx] = cur
+            }
+        }
+        if let reason = first["finish_reason"] as? String { finishReason = reason }
     }
 }
 
@@ -58,10 +203,14 @@ final class ZenClient {
     private var deviceTask: Task<Void, Never>?
     private var pollInterval: UInt64 = 5
     private var catalog: [ZenModel] = ZenClient.fallbackModels
+    /// Single-flight token refresh: every concurrent caller awaits the same task.
+    private let refreshLock = NSLock()
+    private var refreshTask: Task<String?, Never>?
 
-    private lazy var session: URLSession = {
+    // A `let`: agent tasks touch the session concurrently.
+    private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
-        c.timeoutIntervalForRequest = 900
+        c.timeoutIntervalForRequest = 120   // idle timeout; SSE keep-alives reset it
         c.timeoutIntervalForResource = 3600
         return URLSession(configuration: c)
     }()
@@ -133,14 +282,20 @@ final class ZenClient {
         models.first { $0.id == id }
     }
 
-    /// Models the app can actually call right now.
-    /// Free models are restricted by Console to the official OpenCode client, so an
-    /// authenticated third-party harness must use paid models only.
+    /// `max_tokens` never exceeds what the model declares, nor the app's 32k default.
+    private func maxOutputTokens(_ id: String) -> Int {
+        let declared = model(id)?.maxOutput ?? 0
+        return declared > 0 ? min(32_000, declared) : 32_000
+    }
+
+    /// Models the app can actually call right now: only models that support
+    /// tool calls, and free models only for the anonymous tier.
     var selectableModels: [ZenModel] {
-        // Free models are available through the BoringSSL/Bun transport;
-        // paid models need a key or Console login.
-        if anonymous { return models.filter { $0.free } }
-        return models
+        var list = models.filter { $0.tools }
+        if anonymous { list = list.filter { $0.free } }
+        // Never leave the user with an empty picker because of a thin catalog.
+        if list.isEmpty { return ZenClient.fallbackModels.filter { $0.tools } }
+        return list
     }
 
     func defaultModel() -> String {
@@ -210,11 +365,16 @@ final class ZenClient {
                 parsed.append(ZenModel(id: id, name: name, context: context, maxOutput: output,
                                        free: priceIn == 0 && priceOut == 0, tools: tools, reasoning: reasoning))
             }
-            if !parsed.isEmpty {
-                lock.lock()
-                catalog = parsed
-                lock.unlock()
+            guard !parsed.isEmpty else { return }
+            lock.lock()
+            // Merge by id instead of replacing the list: the built-in models stay
+            // selectable even when the catalog is partial or lacks them.
+            var merged = catalog
+            for m in parsed {
+                if let i = merged.firstIndex(where: { $0.id == m.id }) { merged[i] = m } else { merged.append(m) }
             }
+            catalog = merged
+            lock.unlock()
         } catch {
             // offline: fallback list stays
         }
@@ -238,6 +398,16 @@ final class ZenClient {
         return ZenError(status: status, message: message)
     }
 
+    /// Maps a stop by the user (Task.cancel) to a cancelled ZenError instead of
+    /// a transport error that would surface as a provider failure.
+    private func streamFailure(_ error: Error) -> Error {
+        if Task.isCancelled { return ZenError(status: 0, message: "Запрос отменён", cancelled: true) }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return ZenError(status: 0, message: "Запрос отменён", cancelled: true)
+        }
+        return error
+    }
+
     func currentToken() async -> String {
         // A pasted API key is an explicit choice and always wins over a stale
         // or free Console OAuth session.
@@ -248,36 +418,90 @@ final class ZenClient {
                 if !config.zenAccess.isEmpty { return config.zenAccess }
             }
             if let refreshed = await refreshToken() { return refreshed }
+            // The refresh failed for a network reason: keep the last access token
+            // rather than downgrading a paid request to the anonymous bearer.
+            if !config.zenAccess.isEmpty { return config.zenAccess }
         }
         return "public"
     }
 
+    /// Single-flight refresh: concurrent callers await the one in-flight request.
     private func refreshToken() async -> String? {
-        guard !config.zenRefresh.isEmpty else { return nil }
+        refreshLock.lock()
+        if let inFlight = refreshTask {
+            refreshLock.unlock()
+            return await inFlight.value
+        }
+        let task = Task<String?, Never> { [weak self] in
+            guard let self else { return nil }
+            return await self.performTokenRefresh()
+        }
+        refreshTask = task
+        refreshLock.unlock()
+        let token = await task.value
+        refreshLock.lock()
+        refreshTask = nil
+        refreshLock.unlock()
+        return token
+    }
+
+    /// The Console rejected the refresh token itself (OAuth `invalid_grant`), as
+    /// opposed to a transport, rate-limit or server failure.
+    private func isInvalidGrant(status: Int, data: Data) -> Bool {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        let code = ((obj["error"] as? String) ?? (obj["error"] as? [String: Any])?["type"] as? String ?? "").lowercased()
+        let detail = (obj["error_description"] as? String ?? obj["message"] as? String ?? "").lowercased()
+        return (status == 400 || status == 401)
+            && (code.contains("invalid_grant") || detail.contains("invalid_grant") || code.contains("invalid"))
+    }
+
+    private func performTokenRefresh() async -> String? {
+        let refresh = config.zenRefresh
+        guard !refresh.isEmpty else { return nil }
         guard let url = URL(string: console + "/auth/device/token") else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = basicJSON([
             "grant_type": "refresh_token",
-            "refresh_token": config.zenRefresh,
+            "refresh_token": refresh,
             "client_id": "opencode-cli"
         ])
+        let data: Data
+        let response: URLResponse
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            (data, response) = try await URLSession.shared.data(for: req)
+        } catch {
+            // Offline or interrupted: keep the tokens, the login is not dead.
+            return nil
+        }
+        guard let http = response as? HTTPURLResponse else { return nil }
+        if (200..<300).contains(http.statusCode) {
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let access = obj["access_token"] as? String else { return nil }
             config.zenAccess = access
-            if let refresh = obj["refresh_token"] as? String { config.zenRefresh = refresh }
+            if let newRefresh = obj["refresh_token"] as? String { config.zenRefresh = newRefresh }
             if let org = obj["org_id"] as? String { config.zenOrgID = org }
             if let expires = obj["expires_in"] as? Double {
                 config.zenExpiry = Date().timeIntervalSince1970 + expires
             }
             return access
-        } catch {
-            return nil
         }
+        if isInvalidGrant(status: http.statusCode, data: data) {
+            // Dead login: clear it so Settings does not show an account that cannot work.
+            clearLogin()
+        }
+        return nil
+    }
+
+    /// Ends the Console login; the pasted API key is not touched.
+    private func clearLogin() {
+        config.zenAccess = ""
+        config.zenRefresh = ""
+        config.zenExpiry = 0
+        config.zenEmail = ""
+        config.zenOrgID = ""
+        config.zenBase = ""
     }
 
     func startDeviceLogin() {
@@ -366,15 +590,11 @@ final class ZenClient {
         deviceTask = nil
     }
 
+    /// Ends the Console login. A pasted API key is the user's own credential and
+    /// stays; it has its own field in Settings.
     func logout() {
         cancelLogin()
-        config.zenAccess = ""
-        config.zenRefresh = ""
-        config.zenExpiry = 0
-        config.zenEmail = ""
-        config.zenOrgID = ""
-        config.zenBase = ""
-        config.zenKey = ""
+        clearLogin()
     }
 
     private func fetchEmail(access: String) async -> String {
@@ -442,6 +662,30 @@ final class ZenClient {
         return reports.joined(separator: "\n\n")
     }
 
+    // MARK: - retries
+
+    /// Seconds to wait before retrying a transient status. `Retry-After` wins
+    /// when present; it is clamped to 1…30 s so the agent is not parked for minutes.
+    private func retryDelay(retryAfter: String?, attempt: Int) -> TimeInterval {
+        let fallback: TimeInterval = attempt == 1 ? 1 : 3
+        guard let header = retryAfter?.trimmingCharacters(in: .whitespaces), !header.isEmpty else { return fallback }
+        if let seconds = TimeInterval(header) { return min(max(seconds, 1), 30) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        if let date = formatter.date(from: header) { return min(max(date.timeIntervalSinceNow, 1), 30) }
+        return fallback
+    }
+
+    private func sleepBeforeRetry(seconds: TimeInterval) async throws {
+        do {
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        } catch {
+            throw streamFailure(error)
+        }
+    }
+
     // MARK: - free transport
 
     /// Free Console models reject URLSession/WKWebView. The official client's
@@ -455,7 +699,7 @@ final class ZenClient {
         var body: [String: Any] = [
             "model": model,
             "messages": messages,
-            "max_tokens": 32_000,
+            "max_tokens": maxOutputTokens(model),
             "stream": true,
             "stream_options": ["include_usage": true]
         ]
@@ -467,102 +711,58 @@ final class ZenClient {
             throw ZenError(status: 0, message: "Не удалось собрать запрос")
         }
         let sid = sessionID ?? newSessionID()
-        let headers: [String: String] = [
-            "Authorization": "Bearer public",
-            "Content-Type": "application/json",
-            "User-Agent": userAgent,
-            "x-opencode-client": "cli",
-            "x-opencode-project": "global",
-            "x-opencode-request": newID("msg_"),
-            "x-opencode-session": sid,
-            "x-opencode-session-id": sid,
-            "Accept": "*/*"
-        ]
-        guard let response = await BoringTransport.post(host: "opencode.ai",
-                                                        path: "/inference/openai/v1/chat/completions",
-                                                        headers: headers,
-                                                        body: data) else {
-            record(status: 0, model: model, note: "boring-free")
-            throw ZenError(status: 0, message: "Не удалось открыть TLS-соединение с Console")
-        }
-        record(status: response.status, model: model, note: "boring-free")
-        guard (200..<300).contains(response.status) else {
-            throw parseError(response.body, status: response.status)
-        }
-        return try parseSSEData(response.body, status: response.status, onDelta: onDelta)
-    }
-
-    private func parseSSEData(_ data: Data,
-                              status: Int,
-                              onDelta: @escaping (_ field: String, _ delta: String) -> Void) throws -> ZenResult {
-        let text = String(decoding: data, as: UTF8.self)
-        var result = ZenResult()
-        var calls: [Int: (id: String, name: String, args: String)] = [:]
-        var usage: [String: Any] = [:]
-        for rawLine in text.components(separatedBy: "\n") {
-            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
-            guard line.hasPrefix("data:") else { continue }
-            let raw = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if raw.isEmpty || raw == "[DONE]" { continue }
-            guard let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else { continue }
-            if let err = obj["error"] as? [String: Any] {
-                let msg = err["message"] as? String ?? err["type"] as? String ?? "Ошибка модели"
-                throw ZenError(status: status, message: msg)
-            }
-            if let u = obj["usage"] as? [String: Any] {
-                usage = u
-                if let c = u["cost"] as? Double { result.cost = c }
-                else if let c = u["cost"] as? Int { result.cost = Double(c) }
-            }
-            guard let choices = obj["choices"] as? [[String: Any]],
-                  let first = choices.first else { continue }
-            let delta = first["delta"] as? [String: Any] ?? [:]
-            if let t = delta["content"] as? String, !t.isEmpty {
-                result.text += t
-                onDelta("text", t)
-            }
-            if let r = delta["reasoning_content"] as? String, !r.isEmpty {
-                result.reasoning += r
-                onDelta("reasoning", r)
-            } else if let r = delta["reasoning"] as? String, !r.isEmpty {
-                result.reasoning += r
-                onDelta("reasoning", r)
-            }
-            if let toolCalls = delta["tool_calls"] as? [[String: Any]] {
-                for tc in toolCalls {
-                    let idx = tc["index"] as? Int ?? 0
-                    var cur = calls[idx] ?? ("", "", "")
-                    if let id = tc["id"] as? String, !id.isEmpty { cur.id = id }
-                    if let fn = tc["function"] as? [String: Any] {
-                        if let n = fn["name"] as? String, !n.isEmpty { cur.name += n }
-                        if let a = fn["arguments"] as? String { cur.args += a }
-                    }
-                    calls[idx] = cur
-                }
-            }
-        }
-        if !usage.isEmpty {
-            var tokens: [String: Any] = [
-                "input": usage["prompt_tokens"] as? Int ?? 0,
-                "output": usage["completion_tokens"] as? Int ?? 0,
-                "reasoning": 0,
-                "cache": ["read": 0, "write": 0]
+        // A logged-in Console user sends the personal token: the UI promises a personal
+        // free quota. Without a login the official client's anonymous bearer is used.
+        var bearer = "public"
+        if isLoggedIn { bearer = await currentToken() }
+        var attempt = 0
+        while true {
+            attempt += 1
+            let headers: [String: String] = [
+                "Authorization": "Bearer \(bearer)",
+                "Content-Type": "application/json",
+                "User-Agent": userAgent,
+                "x-opencode-client": "cli",
+                "x-opencode-project": "global",
+                "x-opencode-request": newID("msg_"),
+                "x-opencode-session": sid,
+                "x-opencode-session-id": sid,
+                "Accept": "*/*"
             ]
-            if let opencode = usage["opencode"] as? [String: Any],
-               let t = opencode["tokens"] as? [String: Any] {
-                tokens["reasoning"] = t["reasoning"] as? Int ?? 0
-                tokens["cache"] = [
-                    "read": t["cache_read"] as? Int ?? 0,
-                    "write": t["cache_write_5m"] as? Int ?? 0
-                ]
+            // Token-by-token: the transport hands over body bytes while the response
+            // is still arriving. `parser` is only touched here and in that callback,
+            // which finishes before `post` returns.
+            let parser = ZenSSEParser(status: 200, onDelta: onDelta)
+            let response: BoringHTTPResult
+            do {
+                response = try await BoringTransport.post(host: "opencode.ai",
+                                                          path: "/inference/openai/v1/chat/completions",
+                                                          headers: headers,
+                                                          body: data) { chunk in parser.feed(chunk) }
+            } catch {
+                record(status: 0, model: model, note: "boring-free")
+                if Task.isCancelled || BoringTransport.isCancellation(error) {
+                    throw ZenError(status: 0, message: "Запрос отменён", cancelled: true)
+                }
+                throw error
             }
-            result.usage = tokens
+            record(status: response.status, model: model, note: "boring-free")
+            if (200..<300).contains(response.status) {
+                return try parser.finish()
+            }
+            let failure = parseError(response.body, status: response.status)
+            // The user's token was not accepted for a free model: fall back once to the public bearer.
+            if [401, 403].contains(response.status), bearer != "public" {
+                bearer = "public"
+                continue
+            }
+            // Only responses that arrived before any stream chunk are retried.
+            if [429, 502, 503, 504].contains(response.status), attempt <= 2 {
+                try await sleepBeforeRetry(seconds: retryDelay(retryAfter: response.headers["retry-after"], attempt: attempt))
+                continue
+            }
+            throw failure
         }
-        result.toolCalls = calls.keys.sorted().compactMap { idx in
-            guard let c = calls[idx], !c.name.isEmpty else { return nil }
-            return ZenToolCall(id: c.id.isEmpty ? newID("call_") : c.id, name: c.name, arguments: c.args)
-        }
-        return result
     }
 
     // MARK: - streaming chat
@@ -574,8 +774,7 @@ final class ZenClient {
                 onDelta: @escaping (_ field: String, _ delta: String) -> Void) async throws -> ZenResult {
         let effectiveModel = model
         let isFreeModel = self.model(effectiveModel)?.free ?? false
-        // Console's free tier is anonymous: the official client sends
-        // `Bearer public`, not the user's paid API key.
+        // Free models go through the BoringSSL/Bun transport with their own bearer.
         if isFreeModel {
             return try await streamFree(model: effectiveModel, sessionID: sessionID, messages: messages, tools: tools, onDelta: onDelta)
         }
@@ -605,7 +804,21 @@ final class ZenClient {
         throw primary ?? ZenError(status: 0, message: "Нет доступного шлюза OpenCode")
     }
 
-    // MARK: - streaming chat
+    private func makeRequest(url: URL, token: String, sid: String, body: Data) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        applyAuth(&req, token: token)
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(sid, forHTTPHeaderField: "x-opencode-session-id")
+        req.setValue(sid, forHTTPHeaderField: "x-opencode-session")
+        req.setValue("cli", forHTTPHeaderField: "x-opencode-client")
+        req.setValue("global", forHTTPHeaderField: "x-opencode-project")
+        req.setValue(newID("msg_"), forHTTPHeaderField: "x-opencode-request")
+        req.httpBody = body
+        return req
+    }
 
     private func streamOnce(base: String,
                             token: String,
@@ -620,7 +833,7 @@ final class ZenClient {
         var body: [String: Any] = [
             "model": model,
             "messages": messages,
-            "max_tokens": 32_000,
+            "max_tokens": maxOutputTokens(model),
             "stream": true,
             "stream_options": ["include_usage": true]
         ]
@@ -628,106 +841,76 @@ final class ZenClient {
             body["tools"] = tools
             body["tool_choice"] = "auto"
         }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 900
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        applyAuth(&req, token: token)
-        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let payload = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
         let sid = sessionID ?? newSessionID()
-        req.setValue(sid, forHTTPHeaderField: "x-opencode-session-id")
-        req.setValue(sid, forHTTPHeaderField: "x-opencode-session")
-        req.setValue("cli", forHTTPHeaderField: "x-opencode-client")
-        req.setValue("global", forHTTPHeaderField: "x-opencode-project")
-        req.setValue(newID("msg_"), forHTTPHeaderField: "x-opencode-request")
-        req.httpBody = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+        var req = makeRequest(url: url, token: token, sid: sid, body: payload)
+        let cancelled = ZenError(status: 0, message: "Запрос отменён", cancelled: true)
 
-        let (bytes, response) = try await session.bytes(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            record(status: 0, model: model, note: "no response")
-            throw ZenError(status: 0, message: "Нет ответа от API")
-        }
-        record(status: http.statusCode, model: model)
-        if !(200..<300).contains(http.statusCode) {
-            var data = Data()
-            for try await b in bytes {
-                data.append(b)
-                if data.count > 32_000 { break }
+        var refreshed = false
+        var attempt = 0
+        while true {
+            attempt += 1
+            let bytes: URLSession.AsyncBytes
+            let response: URLResponse
+            do {
+                (bytes, response) = try await session.bytes(for: req)
+            } catch {
+                record(status: 0, model: model, note: "no response")
+                throw streamFailure(error)
             }
-            throw parseError(data, status: http.statusCode)
-        }
-
-        var result = ZenResult()
-        var calls: [Int: (id: String, name: String, args: String)] = [:]
-        var usage: [String: Any] = [:]
-
-        for try await line in bytes.lines {
-            if Task.isCancelled { break }
-            guard line.hasPrefix("data:") else { continue }
-            let raw = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if raw.isEmpty || raw == "[DONE]" { continue }
-            guard let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else { continue }
-
-            if let err = obj["error"] as? [String: Any] {
-                let msg = err["message"] as? String ?? err["type"] as? String ?? "Ошибка модели"
-                throw ZenError(status: http.statusCode, message: msg)
+            guard let http = response as? HTTPURLResponse else {
+                record(status: 0, model: model, note: "no response")
+                throw ZenError(status: 0, message: "Нет ответа от API")
             }
-            if let u = obj["usage"] as? [String: Any] {
-                usage = u
-                if let c = u["cost"] as? Double { result.cost = c }
-                else if let c = u["cost"] as? Int { result.cost = Double(c) }
-            }
-            guard let choices = obj["choices"] as? [[String: Any]],
-                  let first = choices.first else { continue }
-            let delta = first["delta"] as? [String: Any] ?? [:]
-            if let text = delta["content"] as? String, !text.isEmpty {
-                result.text += text
-                onDelta("text", text)
-            }
-            if let r = delta["reasoning_content"] as? String, !r.isEmpty {
-                result.reasoning += r
-                onDelta("reasoning", r)
-            } else if let r = delta["reasoning"] as? String, !r.isEmpty {
-                result.reasoning += r
-                onDelta("reasoning", r)
-            }
-            if let tcs = delta["tool_calls"] as? [[String: Any]] {
-                for tc in tcs {
-                    let idx = tc["index"] as? Int ?? 0
-                    var cur = calls[idx] ?? ("", "", "")
-                    if let id = tc["id"] as? String, !id.isEmpty { cur.id = id }
-                    if let fn = tc["function"] as? [String: Any] {
-                        if let n = fn["name"] as? String, !n.isEmpty { cur.name += n }
-                        if let a = fn["arguments"] as? String { cur.args += a }
+            record(status: http.statusCode, model: model)
+            if (200..<300).contains(http.statusCode) {
+                // From the first chunk on the response is never retried.
+                let parser = ZenSSEParser(status: http.statusCode, onDelta: onDelta)
+                var chunk = Data()
+                do {
+                    for try await b in bytes {
+                        if Task.isCancelled { throw cancelled }
+                        chunk.append(b)
+                        if chunk.count >= 4096 || b == 0x0A {
+                            parser.feed(chunk)
+                            chunk.removeAll(keepingCapacity: true)
+                            if parser.failed { break }
+                        }
                     }
-                    calls[idx] = cur
+                    if !chunk.isEmpty { parser.feed(chunk) }
+                } catch {
+                    throw streamFailure(error)
+                }
+                return try parser.finish()
+            }
+
+            var data = Data()
+            do {
+                for try await b in bytes {
+                    if Task.isCancelled { throw cancelled }
+                    data.append(b)
+                    if data.count > 32_000 { break }
+                }
+            } catch {
+                throw streamFailure(error)
+            }
+            let failure = parseError(data, status: http.statusCode)
+
+            // An expired access token with a refresh token present: refresh once, retry once.
+            if http.statusCode == 401, !refreshed, !hasKey, !config.zenRefresh.isEmpty {
+                refreshed = true
+                if let fresh = await refreshToken(), !fresh.isEmpty {
+                    req = makeRequest(url: url, token: fresh, sid: sid, body: payload)
+                    continue
                 }
             }
-        }
-
-        if !usage.isEmpty {
-            var tokens: [String: Any] = [
-                "input": usage["prompt_tokens"] as? Int ?? 0,
-                "output": usage["completion_tokens"] as? Int ?? 0,
-                "reasoning": 0,
-                "cache": ["read": 0, "write": 0]
-            ]
-            if let opencode = usage["opencode"] as? [String: Any],
-               let t = opencode["tokens"] as? [String: Any] {
-                tokens["reasoning"] = t["reasoning"] as? Int ?? 0
-                tokens["cache"] = [
-                    "read": t["cache_read"] as? Int ?? 0,
-                    "write": t["cache_write_5m"] as? Int ?? 0
-                ]
+            // Transient failures that arrived before any stream chunk: retry twice with backoff.
+            if [429, 502, 503, 504].contains(http.statusCode), attempt <= 2 {
+                try await sleepBeforeRetry(seconds: retryDelay(retryAfter: http.value(forHTTPHeaderField: "Retry-After"),
+                                                               attempt: attempt))
+                continue
             }
-            result.usage = tokens
+            throw failure
         }
-
-        result.toolCalls = calls.keys.sorted().compactMap { idx in
-            guard let c = calls[idx], !c.name.isEmpty else { return nil }
-            return ZenToolCall(id: c.id.isEmpty ? newID("call_") : c.id, name: c.name, arguments: c.args)
-        }
-        return result
     }
 }

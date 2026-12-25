@@ -73,6 +73,11 @@ final class ServerConfig {
 
     var hasServer: Bool { !serverURL.isEmpty }
 
+    /// The last Keychain write that failed, in words Settings can show.
+    /// nil when every write succeeded. A failed write leaves the previous
+    /// item in place, so reads keep returning the value that is really stored.
+    var lastKeychainError: String? { Keychain.lastError }
+
     /// Accepts `host`, `host:4096`, `http://host:4096`, `https://host/prefix`.
     /// Returns a URL string without a trailing slash, or nil.
     static func normalize(_ raw: String) -> String? {
@@ -125,17 +130,59 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func set(_ key: String, _ value: String) {
+    private static let errorLock = NSLock()
+    private static var storedError: String?
+
+    /// Message of the last failed write, or nil when every write succeeded.
+    static var lastError: String? {
+        errorLock.lock(); defer { errorLock.unlock() }
+        return storedError
+    }
+
+    /// Adds or replaces `key`; an empty value removes it. Returns the `OSStatus`
+    /// so callers can react, and records `lastError` for Settings.
+    @discardableResult
+    static func set(_ key: String, _ value: String) -> OSStatus {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "app.opencodemob.ios",
             kSecAttrAccount as String: key
         ]
-        SecItemDelete(base as CFDictionary)
-        guard !value.isEmpty else { return }
-        var add = base
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        var status = errSecSuccess
+        if value.isEmpty {
+            status = SecItemDelete(base as CFDictionary)
+            // Removing something that is not there is not a failure.
+            if status == errSecItemNotFound { status = errSecSuccess }
+        } else {
+            // Update first: deleting and re-adding would lose the item if the add then fails.
+            let attributes: [String: Any] = [kSecValueData as String: Data(value.utf8)]
+            status = SecItemUpdate(base as CFDictionary, attributes as CFDictionary)
+            if status == errSecItemNotFound {
+                var add = base
+                add[kSecValueData as String] = Data(value.utf8)
+                add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                status = SecItemAdd(add as CFDictionary, nil)
+            }
+        }
+        errorLock.lock()
+        storedError = status == errSecSuccess ? nil : describe(status)
+        errorLock.unlock()
+        return status
+    }
+
+    private static func describe(_ status: OSStatus) -> String {
+        let reason: String
+        switch status {
+        case errSecInteractionNotAllowed: reason = "Связка ключей заблокирована — разблокируйте устройство и повторите"
+        case errSecNotAvailable: reason = "Связка ключей недоступна на этом устройстве"
+        case errSecMissingEntitlement: reason = "у приложения нет доступа к Связке ключей"
+        case errSecParam: reason = "Связка ключей не приняла данные"
+        default: reason = "не удалось записать в Связку ключей"
+        }
+        var detail = ""
+        if let message = SecCopyErrorMessageString(status, nil) {
+            detail = message.takeUnretainedValue() as String
+        }
+        return detail.isEmpty ? "\(reason) (код \(status))" : "\(reason): \(detail) (код \(status))"
     }
 }
