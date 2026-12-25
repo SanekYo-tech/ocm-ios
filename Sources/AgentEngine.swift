@@ -3,12 +3,12 @@ import UIKit
 import Darwin
 
 /// A tiny on-device implementation of the opencode v1 HTTP surface, backed by
-/// OpenCode Zen and ios_system. The bundled web UI talks to it through WebBridge.
+/// OpenCode Zen and ios_system. The native SwiftUI layer drives it through
+/// `handle(method:path:body:)` and observes `eventHandler`.
 final class AgentEngine {
     static let shared = AgentEngine()
 
-    weak var bridge: WebBridge?
-    /// Native SwiftUI observers receive the same opencode events as the web bridge.
+    /// Native SwiftUI observers receive opencode-shaped events.
     var eventHandler: (([String: Any]) -> Void)?
     private let store = AgentStore.shared
     private let zen = ZenClient.shared
@@ -155,11 +155,6 @@ final class AgentEngine {
 
     private func emit(_ type: String, _ properties: [String: Any]) {
         let payload: [String: Any] = ["type": type, "properties": properties]
-        let event: [String: Any] = [
-            "directory": AgentPaths.workspace.path,
-            "payload": payload
-        ]
-        bridge?.emitSSE(jsonText(event))
         eventHandler?(payload)
     }
 

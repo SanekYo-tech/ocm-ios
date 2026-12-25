@@ -46,19 +46,6 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-## OpenCode Mobile UI
-
-Files under `Resources/ui` are adapted from
-[OpenCode Mobile](https://github.com/lovereplit-bit/OCM), MIT License,
-© 2025 opencode, © 2026 OpenCode Mobile contributors.
-
-## JavaScript libraries (vendored)
-
-- marked — MIT
-- DOMPurify — Apache-2.0 / MPL-2.0
-- highlight.js — BSD-3-Clause
-- xterm.js — MIT
-
 ## libgit2
 
 The app links the prebuilt `lg2.xcframework` from

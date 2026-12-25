@@ -2,7 +2,8 @@ name: Build iOS IPA
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'refactor/**']
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -132,6 +133,8 @@ jobs:
           retention-days: 14
 
       - name: Publish release
+        # Only real pushes to main may publish; branch and PR builds are test builds.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ios-build-${{ github.run_number }}

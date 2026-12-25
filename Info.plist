@@ -54,13 +54,7 @@
     <dict>
         <key>NSAllowsArbitraryLoads</key>
         <true/>
-        <key>NSAllowsLocalNetworking</key>
-        <true/>
     </dict>
-    <key>NSLocalNetworkUsageDescription</key>
-    <string>OpenCode подключается к API моделей и, при желании, к локальному серверу opencode в вашей сети.</string>
-    <key>NSPhotoLibraryUsageDescription</key>
-    <string>Прикрепить изображение или файл к сообщению агента.</string>
     <key>NSDocumentsFolderUsageDescription</key>
     <string>Открыть проекты из папки OpenCode в приложении «Файлы».</string>
     <key>UIFileSharingEnabled</key>
