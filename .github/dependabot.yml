@@ -1,0 +1,10 @@
+# GitHub Actions are referenced by commit SHA in the workflows; Dependabot
+# opens a pull request when a newer release of one of them is published.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "actions"
