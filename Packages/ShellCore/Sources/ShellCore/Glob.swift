@@ -1,3 +1,5 @@
+import Foundation
+
 /// POSIX shell globbing: `*`, `?`, `[abc]`, `[a-z]`, `[!abc]`, plus `**` in `expand`.
 public enum Glob {
     /// Matches a single file name against a pattern (`/` never appears in either).
