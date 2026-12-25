@@ -27,6 +27,10 @@ settings:
     HEADER_SEARCH_PATHS: "$(inherited) Vendor/libgit2/include Vendor/BoringSSL/include"
     LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
 
+packages:
+  ShellCore:
+    path: Packages/ShellCore
+
 targets:
   OpenCodeMobile:
     type: application
@@ -43,6 +47,7 @@ targets:
       - path: Resources/free-agent.json
       - path: THIRD_PARTY.md
     dependencies:
+      - package: ShellCore
       - framework: Vendor/ios_system.xcframework
         embed: true
         link: true
