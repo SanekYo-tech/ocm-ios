@@ -181,7 +181,7 @@ enum Keychain {
         }
         var detail = ""
         if let message = SecCopyErrorMessageString(status, nil) {
-            detail = message.takeUnretainedValue() as String
+            detail = message as String
         }
         return detail.isEmpty ? "\(reason) (код \(status))" : "\(reason): \(detail) (код \(status))"
     }

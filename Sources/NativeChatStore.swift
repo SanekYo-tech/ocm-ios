@@ -722,9 +722,3 @@ final class NativeChatStore: ObservableObject {
         }
     }
 }
-
-extension NativeChatStore {
-    var currentTitle: String {
-        sessions.first(where: { $0.id == currentSessionID })?.title ?? "OpenCode"
-    }
-}
