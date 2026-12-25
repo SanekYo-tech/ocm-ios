@@ -1,5 +1,7 @@
 import Foundation
 import SwiftUI
+import UIKit
+import UserNotifications
 
 struct NativeSession: Identifiable, Hashable {
     let id: String
@@ -7,7 +9,7 @@ struct NativeSession: Identifiable, Hashable {
     var updated: Int64
 }
 
-struct NativePart: Identifiable {
+struct NativePart: Identifiable, Equatable {
     enum Kind: String { case text, reasoning, tool, other }
 
     let id: String
@@ -19,9 +21,11 @@ struct NativePart: Identifiable {
     var status: String = ""
     var diff: String = ""
     var error: String = ""
+    /// The engine is still streaming into this part.
+    var isStreaming = false
 }
 
-struct NativeMessage: Identifiable {
+struct NativeMessage: Identifiable, Equatable {
     let id: String
     var role: String
     var parts: [NativePart] = []
@@ -29,6 +33,20 @@ struct NativeMessage: Identifiable {
     var model: String = ""
     var tokens: Int = 0
     var duration: Double = 0
+}
+
+/// An agent as listed by `GET /agent`: the built-in ones plus those from config.json.
+struct NativeAgent: Identifiable, Hashable {
+    let name: String
+    let mode: String
+    let description: String
+    var id: String { name }
+}
+
+extension Notification.Name {
+    /// Posted when the Zen credentials or config.json change and the cached
+    /// model / agent lists are stale.
+    static let ocmAuthOrConfigChanged = Notification.Name("ocm.authOrConfigChanged")
 }
 
 @MainActor
@@ -40,51 +58,191 @@ final class NativeChatStore: ObservableObject {
     @Published var errorMessage: String?
     @Published var scrollTick = 0
     @Published var todos: [[String: Any]] = []
-    @Published var selectedModel: String
-    @Published var selectedAgent: String = "build"
+    /// Agents that can be picked in the menus (`GET /agent`, config.json included).
+    @Published var agents: [NativeAgent] = []
+    @Published var selectedAgent: String
     @Published var models: [ZenModel] = []
     @Published var loaded = false
     @Published var showingSessions = false
     @Published var showingModels = false
+    /// Agent → model id picked in the model sheet; agents without an entry use config.json.
+    @Published private(set) var modelOverrides: [String: String] = [:]
+    /// Top-level `model` and `agents.<name>.model` from config.json (provider prefix stripped).
+    @Published private(set) var configModel: String = ""
+    @Published private(set) var configAgentModels: [String: String] = [:]
+    @Published private(set) var defaultAgent: String = "build"
 
     private let engine = AgentEngine.shared
     private let zen = ZenClient.shared
     private var refreshing = false
+    private var authObserver: NSObjectProtocol?
+    /// The agent the user picked explicitly; nil means "seed from config.json".
+    private let savedAgent: String?
+
+    private struct PendingDelta {
+        let partID: String
+        let messageID: String
+        var kind: NativePart.Kind
+        var text: String
+    }
+    /// Deltas are buffered here and applied to `messages` in one update every ~50 ms.
+    private var pendingDeltas: [PendingDelta] = []
+    private var flushTask: Task<Void, Never>?
+    private var erroredSessions: Set<String> = []
+
+    private static let agentKey = "ocm.native.agent"
+    private static let overridesKey = "ocm.native.model.byAgent"
+    private static let legacyModelKey = "ocm.native.model"
+    private static let fallbackAgents = [
+        NativeAgent(name: "build", mode: "primary", description: "Пишет код и меняет файлы"),
+        NativeAgent(name: "plan", mode: "primary", description: "Только читает и планирует")
+    ]
 
     init() {
-        let saved = UserDefaults.standard.string(forKey: "ocm.native.model") ?? ""
-        let initial = ZenClient.shared.selectableModels
-        selectedModel = (!saved.isEmpty && initial.contains(where: { $0.id == saved })) ? saved : ZenClient.shared.defaultModel()
-        selectedAgent = UserDefaults.standard.string(forKey: "ocm.native.agent") ?? "build"
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey: Self.agentKey)
+        savedAgent = saved
+        selectedAgent = saved ?? "build"
+        if let data = defaults.data(forKey: Self.overridesKey),
+           let stored = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] {
+            modelOverrides = stored
+        } else if let legacy = defaults.string(forKey: Self.legacyModelKey), !legacy.isEmpty {
+            // Older builds kept one global choice; keep it as the pick for that agent.
+            modelOverrides = [selectedAgent: legacy]
+            defaults.removeObject(forKey: Self.legacyModelKey)
+        }
+        models = ZenClient.shared.selectableModels
         engine.eventHandler = { [weak self] payload in
             Task { [weak self] in await MainActor.run { self?.handle(payload) } }
         }
+        authObserver = NotificationCenter.default.addObserver(
+            forName: .ocmAuthOrConfigChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { [weak self] in await MainActor.run { self?.authChanged() } }
+        }
     }
 
-    func bootstrap() {
+    func bootstrap() async {
         guard !loaded else { return }
         loaded = true
+        await AgentStore.shared.ensureLoaded()
         engine.start()
         models = zen.selectableModels
         loadSessions()
+        loadAgents()
+        validateModels()
         // Always start with a fresh composer. Old sessions remain in the drawer;
-        // this avoids showing a saved quota error from a previous attempt as if
+        // this avoids showing a saved quota error of a previous attempt as if
         // it were a new model request.
         currentSessionID = nil
         messages = []
         todos = []
-        Task {
-            await ZenClient.shared.refreshCatalog()
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.models = ZenClient.shared.selectableModels
-                let available = self.models.map(\.id)
-                if !available.contains(self.selectedModel) {
-                    self.selectedModel = ZenClient.shared.defaultModel()
-                    UserDefaults.standard.set(self.selectedModel, forKey: "ocm.native.model")
-                }
+        Task { await refreshCatalog() }
+    }
+
+    // MARK: - model / agent selection
+
+    /// Model picked for the current agent; empty when config.json decides.
+    var selectedModel: String { modelOverrides[selectedAgent] ?? "" }
+
+    /// The model that will answer: the pick, else the agent's config model, else the top-level one.
+    var effectiveModelID: String {
+        if !selectedModel.isEmpty { return selectedModel }
+        return configAgentModels[selectedAgent] ?? configModel
+    }
+
+    var modelName: String {
+        let id = effectiveModelID
+        return id.isEmpty ? "Модель" : (models.first(where: { $0.id == id })?.name ?? id)
+    }
+
+    /// Shown in the menus; build/plan until the engine has answered.
+    var agentMenu: [NativeAgent] { agents.isEmpty ? Self.fallbackAgents : agents }
+
+    func setModel(_ id: String) {
+        modelOverrides[selectedAgent] = id
+        persistOverrides()
+    }
+
+    /// Drops the explicit choice so config.json decides for this agent.
+    func clearModelOverride() {
+        modelOverrides[selectedAgent] = nil
+        persistOverrides()
+    }
+
+    private func persistOverrides() {
+        if let data = try? JSONSerialization.data(withJSONObject: modelOverrides) {
+            UserDefaults.standard.set(data, forKey: Self.overridesKey)
+        }
+    }
+
+    /// A pick that is no longer selectable (a paid model after logout) falls back to config.json.
+    private func validateModels() {
+        let ids = Set(models.map(\.id))
+        let kept = modelOverrides.filter { ids.contains($0.value) }
+        if kept.count != modelOverrides.count {
+            modelOverrides = kept
+            persistOverrides()
+        }
+    }
+
+    /// Credentials or config.json changed: the selectable models and the agents may differ.
+    func authChanged() {
+        models = zen.selectableModels
+        loadAgents()
+        validateModels()
+        Task { await refreshCatalog() }
+    }
+
+    func refreshCatalog() async {
+        await ZenClient.shared.refreshCatalog()
+        models = zen.selectableModels
+        validateModels()
+    }
+
+    /// Agents come from `GET /agent`; the default agent and the models configured for
+    /// them come from `GET /config`.
+    func loadAgents() {
+        let (status, list) = engine.handle(method: "GET", path: "/agent", body: "")
+        if status == 200, let rows = list as? [[String: Any]] {
+            agents = rows.compactMap { row in
+                guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+                // Subagents are helpers of the primary ones, not something to chat with.
+                guard (row["mode"] as? String) != "subagent" else { return nil }
+                return NativeAgent(name: name,
+                                   mode: row["mode"] as? String ?? "primary",
+                                   description: row["description"] as? String ?? "")
             }
         }
+        let (configStatus, config) = engine.handle(method: "GET", path: "/config", body: "")
+        if configStatus == 200, let dict = config as? [String: Any] {
+            if let d = dict["default_agent"] as? String, !d.isEmpty { defaultAgent = d }
+            configModel = Self.modelID(dict["model"]) ?? ""
+            var perAgent: [String: String] = [:]
+            for key in ["agents", "agent"] {
+                if let map = dict[key] as? [String: Any] {
+                    for (name, value) in map {
+                        if let m = Self.modelID((value as? [String: Any])?["model"]) { perAgent[name] = m }
+                    }
+                }
+            }
+            configAgentModels = perAgent
+        }
+        // Seed the agent from config.json as long as the user has not picked one.
+        if savedAgent == nil { selectedAgent = defaultAgent }
+        if !agentMenu.contains(where: { $0.name == selectedAgent }) { selectedAgent = defaultAgent }
+    }
+
+    private static func modelID(_ value: Any?) -> String? {
+        if let s = value as? String {
+            guard !s.isEmpty else { return nil }
+            return s.contains("/") ? String(s.split(separator: "/").last ?? "") : s
+        }
+        if let obj = value as? [String: Any] {
+            if let m = obj["modelID"] as? String { return m }
+            if let m = obj["model"] as? String { return m }
+        }
+        return nil
     }
 
     // MARK: - sessions
@@ -107,14 +265,19 @@ final class NativeChatStore: ObservableObject {
         messages = []
         todos = []
         errorMessage = nil
+        discardPendingDeltas()
         guard let id else { return }
-        UserDefaults.standard.set(id, forKey: "ocm.native.session")
         let (status, obj) = engine.handle(method: "GET", path: "/session/\(id)/message", body: "")
-        guard status == 200, let list = obj as? [[String: Any]] else { return }
-        messages = list.compactMap { item in
-            guard let info = item["info"] as? [String: Any],
-                  let parts = item["parts"] as? [[String: Any]] else { return nil }
-            return message(from: info, parts: parts)
+        if status == 200, let list = obj as? [[String: Any]] {
+            messages = list.compactMap { item in
+                guard let info = item["info"] as? [String: Any],
+                      let parts = item["parts"] as? [[String: Any]] else { return nil }
+                return message(from: info, parts: parts)
+            }
+        }
+        let (todoStatus, todoObj) = engine.handle(method: "GET", path: "/session/\(id)/todo", body: "")
+        if todoStatus == 200, let list = todoObj as? [[String: Any]] {
+            todos = list
         }
         let statusObj = engine.handle(method: "GET", path: "/session/status", body: "").1 as? [String: Any]
         if let s = statusObj?[id] as? [String: Any], let type = s["type"] as? String {
@@ -125,16 +288,9 @@ final class NativeChatStore: ObservableObject {
         bumpScroll()
     }
 
+    /// Shows an empty composer; the session itself is created by the first `send`.
     func newSession() {
-        let (status, obj) = engine.handle(method: "POST", path: "/session", body: "{}")
-        if status >= 400 {
-            errorMessage = "Не удалось создать сессию"
-            return
-        }
-        if let info = obj as? [String: Any], let id = info["id"] as? String {
-            upsertSession(info)
-            openSession(id)
-        }
+        openSession(nil)
     }
 
     func deleteSession(_ id: String) {
@@ -163,14 +319,26 @@ final class NativeChatStore: ObservableObject {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }
         if currentSessionID == nil {
-            newSession()
+            // Lazy creation: «Новая сессия» alone must not litter the list with empty sessions.
+            let (status, obj) = engine.handle(method: "POST", path: "/session", body: "{}")
+            guard status < 400, let info = obj as? [String: Any], let id = info["id"] as? String else {
+                errorMessage = "Не удалось создать сессию"
+                return
+            }
+            upsertSession(info)
+            currentSessionID = id
         }
         guard let sid = currentSessionID else { return }
-        let body: [String: Any] = [
-            "agent": selectedAgent,
-            "model": ["providerID": "opencode", "modelID": selectedModel],
-            "parts": [["type": "text", "text": text]]
-        ]
+        var body: [String: Any] = ["parts": [["type": "text", "text": text]]]
+        let model = selectedModel
+        if !model.isEmpty {
+            // Explicit per-agent choice wins over config.json.
+            body["agent"] = selectedAgent
+            body["model"] = ["providerID": "opencode", "modelID": model]
+        } else if selectedAgent != defaultAgent {
+            body["agent"] = selectedAgent
+        }
+        // Otherwise config.json decides both the agent and the model.
         let (status, _) = engine.handle(method: "POST", path: "/session/\(sid)/prompt_async",
                                         body: jsonText(body))
         if status >= 400 {
@@ -179,6 +347,7 @@ final class NativeChatStore: ObservableObject {
         }
         busy = true
         errorMessage = nil
+        BackgroundKeeper.shared.start()
     }
 
     func abort() {
@@ -187,14 +356,9 @@ final class NativeChatStore: ObservableObject {
         busy = false
     }
 
-    func setModel(_ id: String) {
-        selectedModel = id
-        UserDefaults.standard.set(id, forKey: "ocm.native.model")
-    }
-
     func setAgent(_ name: String) {
         selectedAgent = name
-        UserDefaults.standard.set(name, forKey: "ocm.native.agent")
+        UserDefaults.standard.set(name, forKey: Self.agentKey)
     }
 
     // MARK: - events
@@ -217,27 +381,39 @@ final class NativeChatStore: ObservableObject {
                 if currentSessionID == id { openSession(sessions.first?.id) }
             }
         case "session.status":
+            let status = props["status"] as? [String: Any] ?? [:]
+            let kind = status["type"] as? String ?? "idle"
+            if kind != "idle" {
+                BackgroundKeeper.shared.start()
+            }
             if let sid, sid == currentSessionID {
-                let status = props["status"] as? [String: Any] ?? [:]
-                let kind = status["type"] as? String ?? "idle"
                 busy = kind != "idle"
                 bumpScroll()
             }
         case "session.idle":
             if sid == nil || sid == currentSessionID {
                 busy = false
+                finishStreaming()
                 bumpScroll()
                 refreshSoon()
             }
+            stopKeeperIfIdle()
+            // A failed task reports itself; do not also announce it as finished.
+            if let sid, erroredSessions.remove(sid) == nil {
+                postNotification(title: "Задача завершена", sessionID: sid, body: nil)
+            }
         case "session.error":
+            if let sid { erroredSessions.insert(sid) }
             if sid == nil || sid == currentSessionID {
                 let err = props["error"] as? [String: Any] ?? [:]
                 errorMessage = (err["data"] as? [String: Any])?["message"] as? String
                     ?? (err["name"] as? String)
                     ?? "Ошибка агента"
                 busy = false
+                finishStreaming()
                 bumpScroll()
             }
+            postNotification(title: "Требуется внимание", sessionID: sid, body: errorMessage)
         case "message.updated":
             guard let info = props["info"] as? [String: Any],
                   let infoSession = info["sessionID"] as? String,
@@ -256,17 +432,7 @@ final class NativeChatStore: ObservableObject {
                   let mid = props["messageID"] as? String,
                   let pid = props["partID"] as? String,
                   let delta = props["delta"] as? String else { return }
-            if let mi = messages.firstIndex(where: { $0.id == mid }) {
-                var copy = messages
-                if let pi = copy[mi].parts.firstIndex(where: { $0.id == pid }) {
-                    copy[mi].parts[pi].text += delta
-                } else {
-                    let kind: NativePart.Kind = (props["field"] as? String) == "reasoning" ? .reasoning : .text
-                    copy[mi].parts.append(NativePart(id: pid, kind: kind, text: delta))
-                }
-                messages = copy
-                bumpScroll()
-            }
+            bufferDelta(delta, partID: pid, messageID: mid, props: props)
         case "todo.updated":
             if sid == currentSessionID {
                 todos = props["todos"] as? [[String: Any]] ?? []
@@ -312,12 +478,18 @@ final class NativeChatStore: ObservableObject {
 
     private func upsertPart(_ dict: [String: Any], messageID: String) {
         guard let id = dict["id"] as? String else { return }
+        // The full text supersedes whatever is still buffered for this part.
+        pendingDeltas.removeAll { $0.partID == id }
         let part = parsePart(dict)
         var copy = messages
         if let mi = copy.firstIndex(where: { $0.id == messageID }) {
             if let pi = copy[mi].parts.firstIndex(where: { $0.id == id }) {
                 var merged = part
-                if merged.text.isEmpty { merged.text = copy[mi].parts[pi].text }
+                // Never replace streamed text with a shorter or empty copy of the same part.
+                if merged.text.count < copy[mi].parts[pi].text.count {
+                    merged.text = copy[mi].parts[pi].text
+                }
+                merged.isStreaming = merged.text.isEmpty && (merged.kind == .text || merged.kind == .reasoning)
                 copy[mi].parts[pi] = merged
             } else {
                 copy[mi].parts.append(part)
@@ -330,8 +502,111 @@ final class NativeChatStore: ObservableObject {
         messages = copy
     }
 
+    // MARK: - streaming buffer
+
+    /// Deltas are accumulated per part and pushed to `messages` at most every 50 ms,
+    /// so a fast stream costs one update instead of one per token.
+    private func bufferDelta(_ delta: String, partID: String, messageID: String, props: [String: Any]) {
+        if let i = pendingDeltas.firstIndex(where: { $0.partID == partID }) {
+            pendingDeltas[i].text += delta
+        } else {
+            let existing = messages.first(where: { $0.id == messageID })?
+                .parts.first(where: { $0.id == partID })?.kind
+            pendingDeltas.append(PendingDelta(partID: partID, messageID: messageID,
+                                              kind: Self.deltaKind(props, existing: existing), text: delta))
+        }
+        if flushTask == nil {
+            flushTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                self?.flushDeltas()
+            }
+        }
+    }
+
+    /// Reasoning deltas are marked by `field` or by the part type; honour both.
+    private static func deltaKind(_ props: [String: Any], existing: NativePart.Kind?) -> NativePart.Kind {
+        if let existing { return existing }
+        let field = (props["field"] as? String ?? "").lowercased()
+        let type = (props["type"] as? String ?? "").lowercased()
+        let nested = ((props["part"] as? [String: Any])?["type"] as? String ?? "").lowercased()
+        if field == "reasoning" || field == "reasoning_content" || type == "reasoning" || nested == "reasoning" {
+            return .reasoning
+        }
+        return .text
+    }
+
+    private func flushDeltas() {
+        flushTask?.cancel()
+        flushTask = nil
+        guard !pendingDeltas.isEmpty else { return }
+        let pending = pendingDeltas
+        pendingDeltas.removeAll()
+        var copy = messages
+        for delta in pending {
+            if let mi = copy.firstIndex(where: { $0.id == delta.messageID }) {
+                if let pi = copy[mi].parts.firstIndex(where: { $0.id == delta.partID }) {
+                    copy[mi].parts[pi].text += delta.text
+                    copy[mi].parts[pi].isStreaming = true
+                } else {
+                    copy[mi].parts.append(NativePart(id: delta.partID, kind: delta.kind, text: delta.text, isStreaming: true))
+                }
+            } else {
+                var msg = NativeMessage(id: delta.messageID, role: "assistant")
+                msg.parts = [NativePart(id: delta.partID, kind: delta.kind, text: delta.text, isStreaming: true)]
+                copy.append(msg)
+            }
+        }
+        messages = copy
+        bumpScroll()
+    }
+
+    private func discardPendingDeltas() {
+        flushTask?.cancel()
+        flushTask = nil
+        pendingDeltas.removeAll()
+    }
+
+    /// Applies the buffered deltas in one update and clears the streaming indicators.
+    private func finishStreaming() {
+        flushDeltas()
+        var copy = messages
+        var changed = false
+        for mi in copy.indices {
+            for pi in copy[mi].parts.indices where copy[mi].parts[pi].isStreaming {
+                copy[mi].parts[pi].isStreaming = false
+                changed = true
+            }
+        }
+        if changed { messages = copy }
+    }
+
     private func bumpScroll() {
         scrollTick &+= 1
+    }
+
+    private func stopKeeperIfIdle() {
+        let snapshot = engine.handle(method: "GET", path: "/session/status", body: "").1 as? [String: Any] ?? [:]
+        let stillBusy = snapshot.values.contains { value in
+            guard let entry = value as? [String: Any] else { return false }
+            return (entry["type"] as? String) != "idle"
+        }
+        if !stillBusy { BackgroundKeeper.shared.stop() }
+    }
+
+    /// Local notification about a finished or failed task while the app is in the background.
+    private func postNotification(title: String, sessionID: String?, body: String?) {
+        guard UserDefaults.standard.bool(forKey: "ocm.notifications"),
+              UIApplication.shared.applicationState == .background else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        let detail = body ?? sessions.first(where: { $0.id == sessionID })?.title
+        if let detail, !detail.isEmpty { content.body = detail }
+        content.sound = .default
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized else { return }
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
     }
 
     private func refreshSoon() {
@@ -349,17 +624,29 @@ final class NativeChatStore: ObservableObject {
     }
 
     private func reloadMessages(_ sid: String) {
+        flushDeltas()
         let (status, obj) = engine.handle(method: "GET", path: "/session/\(sid)/message", body: "")
         guard status == 200, let list = obj as? [[String: Any]] else { return }
-        let fresh = list.compactMap { item -> NativeMessage? in
+        let previous = messages
+        var fresh = list.compactMap { item -> NativeMessage? in
             guard let info = item["info"] as? [String: Any],
                   let parts = item["parts"] as? [[String: Any]] else { return nil }
             return message(from: info, parts: parts)
         }
-        if !fresh.isEmpty || messages.isEmpty {
-            messages = fresh
-            bumpScroll()
+        guard !fresh.isEmpty || previous.isEmpty else { return }
+        // After «Стоп» the engine may hold a shorter text than what was streamed:
+        // the longer text wins for every part.
+        for mi in fresh.indices {
+            guard let oi = previous.firstIndex(where: { $0.id == fresh[mi].id }) else { continue }
+            for pi in fresh[mi].parts.indices {
+                if let old = previous[oi].parts.first(where: { $0.id == fresh[mi].parts[pi].id }),
+                   old.text.count > fresh[mi].parts[pi].text.count {
+                    fresh[mi].parts[pi].text = old.text
+                }
+            }
         }
+        messages = fresh
+        bumpScroll()
     }
 
     // MARK: - parsing
@@ -433,5 +720,11 @@ final class NativeChatStore: ObservableObject {
         case "todowrite": return "задачи"
         default: return ""
         }
+    }
+}
+
+extension NativeChatStore {
+    var currentTitle: String {
+        sessions.first(where: { $0.id == currentSessionID })?.title ?? "OpenCode"
     }
 }

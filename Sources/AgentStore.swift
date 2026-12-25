@@ -49,7 +49,7 @@ enum AgentPaths {
             # Правила для агента
 
             - Работай только внутри папки OpenCode.
-            - Сначала прочитай relevant files, потом меняй.
+            - Сначала прочитай нужные файлы, потом меняй.
             - Git есть (libgit2): init/status/add/commit/log/diff/branch/checkout.
             - Python 3.13 beta: python3 script.py и python3 -c "код"; без pip, с ssl/sqlite3.
             - Не запускай node/npm и компиляторы — их нет на iOS.
@@ -70,43 +70,81 @@ enum AgentPaths {
             - Агент читает и редактирует их прямо на устройстве.
             - Папка `.opencode` хранит конфигурацию.
 
-            Ограничение iOS: приложение не запускает shell-команды и сторонние бинарники.
-            Вместо этого агент использует встроенные инструменты чтения, записи, поиска и веб-загрузки.
+            Встроенный Unix-shell (ls, cat, grep, sed, awk, find, sort, uniq, wc, diff, cp, mv, rm, mkdir, tar), git через libgit2 (init/status/add/reset/commit/log/diff/branch/checkout/rev-parse/remote/config/clone) и Python 3.13 (без pip). Нет node, npm и компиляторов.
             """
             try? text.write(to: readme, atomically: true, encoding: .utf8)
         }
     }
 
-    /// Maps paths coming from the UI (`/root/...`, `/sdcard/...`, absolute workspace paths,
+    /// Root used for every containment check: `.`/`..` removed and symlinks resolved,
+    /// so `/var/…` and `/private/var/…` compare equal on iOS.
+    private static let resolvedRoot: String = canonicalPath(workspace)
+
+    /// Both spellings of the real workspace folder (`/var` is a symlink to `/private/var`).
+    private static let workspaceSpellings: [String] = {
+        let ws = workspace.standardizedFileURL.path
+        return [ws, ws.hasPrefix("/private/") ? String(ws.dropFirst("/private".count)) : "/private" + ws]
+    }()
+
+    /// Maps paths coming from the UI (`/root/...`, absolute workspace paths,
     /// relative paths) into the workspace and rejects escapes.
+    /// Every spelling goes through the same gate: the resolved candidate must be
+    /// inside the resolved root, otherwise `nil` is returned.
     static func resolve(_ raw: String) -> URL? {
         var p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if p.isEmpty || p == "." || p == "/" || p == "/root" { return workspace }
 
-        let ws = workspace.standardizedFileURL.path
-        if p == ws { return workspace }
-        if p.hasPrefix(ws + "/") {
-            return URL(fileURLWithPath: p).standardizedFileURL
-        }
+        // Aliases the model uses for the workspace root.
         if p.hasPrefix("/root/.config/opencode") {
             p = ".opencode" + String(p.dropFirst("/root/.config/opencode".count))
+        } else if p.hasPrefix("/root/") {
+            p = String(p.dropFirst("/root".count))
         }
-        else if p.hasPrefix("/root/") { p = String(p.dropFirst("/root".count)) }
-        else if p.hasPrefix("/sdcard/") { p = String(p.dropFirst("/sdcard".count)) }
-        else if p.hasPrefix("/storage/emulated/0/") { p = String(p.dropFirst("/storage/emulated/0".count)) }
-        if p.hasPrefix("/") { p.removeFirst() }
 
-        let url = workspace.appendingPathComponent(p).standardizedFileURL
-        let root = workspace.standardizedFileURL.path
-        guard url.path == root || url.path.hasPrefix(root + "/") else { return nil }
-        return url
+        var candidate: URL
+        if p.hasPrefix("/") {
+            candidate = URL(fileURLWithPath: p).standardizedFileURL
+            let real = workspaceSpellings.contains { p == $0 || p.hasPrefix($0 + "/") }
+            if !real {
+                // Any other absolute path is taken relative to the workspace root,
+                // the way the terminal is rooted in it.
+                let inner = String(candidate.path.dropFirst())
+                guard !inner.isEmpty else { return workspace }
+                candidate = workspace.appendingPathComponent(inner)
+            }
+        } else {
+            candidate = workspace.appendingPathComponent(p)
+        }
+
+        // The only gate: a resolved candidate that ends up outside the root is rejected,
+        // whether it got there through `..` or through a symlink.
+        let canonical = canonicalPath(candidate)
+        guard canonical == resolvedRoot || canonical.hasPrefix(resolvedRoot + "/") else { return nil }
+        guard canonical != resolvedRoot else { return workspace }
+        let relative = String(canonical.dropFirst(resolvedRoot.count + 1))
+        return workspace.appendingPathComponent(relative)
     }
 
     static func relative(_ url: URL) -> String {
-        let root = workspace.standardizedFileURL.path
-        let path = url.standardizedFileURL.path
-        if path == root { return "" }
-        if path.hasPrefix(root + "/") { return String(path.dropFirst(root.count + 1)) }
+        var path = url.standardizedFileURL.path
+        if path.hasPrefix("/private/") { path = String(path.dropFirst("/private".count)) }
+        if path == resolvedRoot { return "" }
+        if path.hasPrefix(resolvedRoot + "/") { return String(path.dropFirst(resolvedRoot.count + 1)) }
+        return path
+    }
+
+    /// Standardised, symlink-resolved path in a single spelling. A leaf that does not
+    /// exist yet still resolves through its parent, so `write` of a new file works;
+    /// a symlink leaf is always followed, so a link pointing outside is still caught.
+    private static func canonicalPath(_ url: URL) -> String {
+        let std = url.standardizedFileURL
+        var path = std.resolvingSymlinksInPath().path
+        let isSymlink = (try? FileManager.default.destinationOfSymbolicLink(atPath: std.path)) != nil
+        if !isSymlink, !FileManager.default.fileExists(atPath: std.path) {
+            path = std.deletingLastPathComponent().resolvingSymlinksInPath().path + "/" + std.lastPathComponent
+        }
+        // Foundation keeps `/private` when the leaf is missing; drop it for comparisons.
+        if path.hasPrefix("/private/") { path = String(path.dropFirst("/private".count)) }
         return path
     }
 }
@@ -114,28 +152,31 @@ enum AgentPaths {
 func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
 private let opencodeIDLock = NSLock()
-private var opencodeIDTimestamp: Int64 = 0
+private var opencodeIDTimestamp: UInt64 = 0
 private var opencodeIDCounter: UInt64 = 0
+
+private func hexPadded(_ value: UInt64, _ width: Int) -> String {
+    let digits = String(value, radix: 16)
+    return digits.count >= width ? digits : String(repeating: "0", count: width - digits.count) + digits
+}
 
 private func opencodeIdentifier(descending: Bool) -> String {
     opencodeIDLock.lock()
     defer { opencodeIDLock.unlock() }
-    let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
+    // The whole millisecond timestamp (48 bits) leads, so ids never wrap and sort by time.
+    let timestamp = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
     if timestamp != opencodeIDTimestamp {
         opencodeIDTimestamp = timestamp
         opencodeIDCounter = 0
     }
-    opencodeIDCounter += 1
-    var value = UInt64(timestamp) &* 0x1000 &+ opencodeIDCounter
-    if descending { value = ~value }
-    var result = ""
-    for index in 0..<6 {
-        let byte = (value >> UInt64(40 - index * 8)) & 0xff
-        let hex = String(byte, radix: 16)
-        result += String(repeating: "0", count: max(0, 2 - hex.count)) + hex
-    }
+    opencodeIDCounter &+= 1
+    // 12 hex chars of time + 4 hex chars of counter + 10 random chars = the same length as before.
+    var value = (descending ? ~timestamp : timestamp) & 0xffff_ffff_ffff
+    var counter = opencodeIDCounter & 0xffff
+    if descending { counter = ~counter & 0xffff }
+    var result = hexPadded(value, 12) + hexPadded(counter, 4)
     let alphabet = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
-    for _ in 0..<14 {
+    for _ in 0..<10 {
         result.append(alphabet[Int.random(in: 0..<alphabet.count)])
     }
     return result
@@ -160,10 +201,13 @@ func jsonText(_ value: Any) -> String {
 /// handing the text to JSONSerialization, while keeping the original file intact.
 func stripJSONC(_ text: String) -> String {
     let chars = Array(text)
-    var out = ""
+    var out: [Character] = []
+    out.reserveCapacity(chars.count)
     var i = 0
     var inString = false
     var escaped = false
+    // Position of a comma still waiting for its next value; dropped before `}` / `]`.
+    var pendingComma: Int?
     while i < chars.count {
         let c = chars[i]
         if inString {
@@ -176,6 +220,7 @@ func stripJSONC(_ text: String) -> String {
         }
         if c == "\"" {
             inString = true
+            pendingComma = nil
             out.append(c)
             i += 1
             continue
@@ -191,14 +236,23 @@ func stripJSONC(_ text: String) -> String {
             i = min(i + 2, chars.count)
             continue
         }
+        if c == "}" || c == "]" {
+            // Trailing comma before a closing bracket is not valid JSON.
+            if let comma = pendingComma { out.removeSubrange(comma..<out.count) }
+            pendingComma = nil
+            out.append(c)
+            i += 1
+            continue
+        }
+        if c == "," {
+            pendingComma = out.count
+        } else if !c.isWhitespace {
+            pendingComma = nil
+        }
         out.append(c)
         i += 1
     }
-    if let regex = try? NSRegularExpression(pattern: ",\\s*([}\\]])") {
-        let range = NSRange(out.startIndex..<out.endIndex, in: out)
-        out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: "$1")
-    }
-    return out
+    return String(out)
 }
 
 func shortError(_ error: Error) -> String {
@@ -214,11 +268,17 @@ func shortError(_ error: Error) -> String {
     return error.localizedDescription
 }
 
-/// Thread-safe JSON-backed session store.
+/// Thread-safe JSON-backed session store. Every mutation schedules a coalesced
+/// autosave; `saveNow()` flushes immediately (used when the app goes to background).
 final class AgentStore {
     static let shared = AgentStore()
 
     private let lock = NSRecursiveLock()
+    private let writeLock = NSLock()
+    private let saveQueue = DispatchQueue(label: "app.opencodemob.store.save", qos: .utility)
+    private let loadQueue = DispatchQueue(label: "app.opencodemob.store.load", qos: .userInitiated)
+    private var pendingSave: DispatchWorkItem?
+    private var isLoaded = false
     private var sessions: [[String: Any]] = []
     private var messages: [String: [[String: Any]]] = [:]
     private var todos: [String: [[String: Any]]] = [:]
@@ -227,35 +287,129 @@ final class AgentStore {
     private var reverted: [String: [[String: Any]]] = [:]
     private let fileURL: URL
 
+    /// Diffs keep at most this much of each side; whole texts made sessions.json grow without bound.
+    private static let diffLimit = 64 * 1024
+
+    /// Cheap: no file IO. `ensureLoaded()` loads on a background queue; the
+    /// synchronous accessors load on demand instead.
     private init() {
-        AgentPaths.prepare()
         fileURL = AgentPaths.stateDir.appendingPathComponent("sessions.json")
+    }
+
+    // MARK: - loading
+
+    /// Loads the store once on a background queue; concurrent callers wait for that load.
+    public func ensureLoaded() async {
+        lock.lock()
+        let done = isLoaded
+        lock.unlock()
+        if done { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            loadQueue.async { [weak self] in
+                guard let self else {
+                    continuation.resume()
+                    return
+                }
+                self.lock.lock()
+                self.loadIfNeeded()
+                self.lock.unlock()
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Caller holds `lock`.
+    private func loadIfNeeded() {
+        guard !isLoaded else { return }
+        AgentPaths.prepare()
         load()
+        isLoaded = true
     }
 
+    /// Caller holds `lock`. An unreadable or foreign file is moved aside for the user
+    /// instead of being overwritten with an empty store.
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-        sessions = obj["sessions"] as? [[String: Any]] ?? []
-        messages = obj["messages"] as? [String: [[String: Any]]] ?? [:]
-        todos = obj["todos"] as? [String: [[String: Any]]] ?? [:]
-        diffs = obj["diffs"] as? [String: [[String: Any]]] ?? [:]
+        guard let data = try? Data(contentsOf: fileURL) else { return }
+        if decode(data) { return }
+        let parts = Calendar(identifier: .gregorian).dateComponents(
+            [.year, .month, .day, .hour, .minute, .second], from: Date()
+        )
+        let stamp = String(format: "%04d%02d%02d-%02d%02d%02d",
+                           parts.year ?? 0, parts.month ?? 0, parts.day ?? 0,
+                           parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+        let aside = AgentPaths.stateDir.appendingPathComponent("sessions.json.corrupt-" + stamp)
+        try? FileManager.default.moveItem(at: fileURL, to: aside)
     }
 
-    func save() {
-        lock.lock(); defer { lock.unlock() }
-        let obj: [String: Any] = [
-            "sessions": sessions,
-            "messages": messages,
-            "todos": todos,
-            "diffs": diffs
-        ]
+    /// Caller holds `lock`. Returns false when the file is not ours.
+    private func decode(_ data: Data) -> Bool {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let list = obj["sessions"] as? [[String: Any]] else { return false }
+        // Files written before the `version` field existed are accepted.
+        let msgs = obj["messages"] as? [String: [[String: Any]]]
+        let tds = obj["todos"] as? [String: [[String: Any]]]
+        let dfs = obj["diffs"] as? [String: [[String: Any]]]
+        if obj["messages"] != nil && msgs == nil { return false }
+        if obj["todos"] != nil && tds == nil { return false }
+        if obj["diffs"] != nil && dfs == nil { return false }
+        sessions = list
+        messages = msgs ?? [:]
+        todos = tds ?? [:]
+        diffs = dfs ?? [:]
+        return true
+    }
+
+    // MARK: - saving
+
+    private var payload: [String: Any] {
+        ["version": 1, "sessions": sessions, "messages": messages, "todos": todos, "diffs": diffs]
+    }
+
+    /// Coalesces a burst of mutations into one write half a second later. Caller holds `lock`.
+    private func scheduleSave() {
+        pendingSave?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.write() }
+        pendingSave = item
+        saveQueue.asyncAfter(deadline: .now() + 0.5, execute: item)
+    }
+
+    /// Writes synchronously, cancelling any pending autosave.
+    public func saveNow() {
+        lock.lock()
+        pendingSave?.cancel()
+        pendingSave = nil
+        let ready = isLoaded
+        lock.unlock()
+        // Nothing could have changed before the first load.
+        guard ready else { return }
+        write()
+    }
+
+    public func save() {
+        saveNow()
+    }
+
+    /// Serialised by `writeLock`; the state lock is only held for the snapshot.
+    private func write() {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        lock.lock()
+        let obj = payload
+        lock.unlock()
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) else { return }
+        let fm = FileManager.default
+        // The previous file is kept as sessions.json.bak; the new one replaces it atomically.
+        let backup = fileURL.appendingPathExtension("bak")
+        try? fm.removeItem(at: backup)
+        if fm.fileExists(atPath: fileURL.path) {
+            try? fm.copyItem(at: fileURL, to: backup)
+        }
         try? data.write(to: fileURL, options: .atomic)
     }
 
     func allSessions() -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         return sessions.sorted {
             let a = (($0["time"] as? [String: Any])?["updated"] as? NSNumber)?.int64Value ?? 0
             let b = (($1["time"] as? [String: Any])?["updated"] as? NSNumber)?.int64Value ?? 0
@@ -266,6 +420,7 @@ final class AgentStore {
     @discardableResult
     func createSession(title: String = "Новая сессия", parentID: String? = nil) -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         let t = nowMs()
         var s: [String: Any] = [
             "id": newSessionID(),
@@ -277,65 +432,80 @@ final class AgentStore {
         sessions.append(s)
         messages[s["id"] as! String] = []
         statuses[s["id"] as! String] = "idle"
+        scheduleSave()
         return s
     }
 
     func session(_ id: String) -> [String: Any]? {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         return sessions.first { ($0["id"] as? String) == id }
     }
 
     func updateSession(_ id: String, title: String? = nil) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         guard let i = sessions.firstIndex(where: { ($0["id"] as? String) == id }) else { return }
         if let title, !title.isEmpty { sessions[i]["title"] = title }
         var time = sessions[i]["time"] as? [String: Any] ?? [:]
         time["updated"] = nowMs()
         sessions[i]["time"] = time
+        scheduleSave()
     }
 
     func deleteSession(_ id: String) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         sessions.removeAll { ($0["id"] as? String) == id }
         messages[id] = nil
         todos[id] = nil
         diffs[id] = nil
         statuses[id] = nil
         reverted[id] = nil
+        scheduleSave()
     }
 
     func setStatus(_ id: String, _ status: String) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
+        guard statuses[id] != status else { return }
         statuses[id] = status
+        scheduleSave()
     }
 
     func status(_ id: String) -> String {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         return statuses[id] ?? "idle"
     }
 
     func statusesSnapshot() -> [String: String] {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         return statuses
     }
 
     func allMessages(_ sid: String) -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         return messages[sid] ?? []
     }
 
     func appendMessage(_ sid: String, _ message: [String: Any]) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         var list = messages[sid] ?? []
         if let id = (message["info"] as? [String: Any])?["id"] as? String {
             list.removeAll { (($0["info"] as? [String: Any])?["id"] as? String) == id }
         }
         list.append(message)
         messages[sid] = list
+        scheduleSave()
     }
 
     func updateMessage(_ sid: String, _ mid: String, info: [String: Any]? = nil, part: [String: Any]? = nil, removePart: String? = nil) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         var list = messages[sid] ?? []
         guard let i = list.firstIndex(where: { (($0["info"] as? [String: Any])?["id"] as? String) == mid }) else { return }
         if let info { list[i]["info"] = info }
@@ -353,26 +523,32 @@ final class AgentStore {
             list[i]["parts"] = [part]
         }
         messages[sid] = list
+        scheduleSave()
     }
 
     func deleteMessages(_ sid: String, from messageID: String) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         var list = messages[sid] ?? []
         let idx = list.firstIndex { (($0["info"] as? [String: Any])?["id"] as? String) == messageID } ?? list.count
         reverted[sid] = Array(list[idx...])
         list.removeSubrange(idx...)
         messages[sid] = list
+        scheduleSave()
     }
 
     func restoreMessages(_ sid: String) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         guard let back = reverted[sid] else { return }
         messages[sid] = (messages[sid] ?? []) + back
         reverted[sid] = nil
+        scheduleSave()
     }
 
     func truncateForFork(_ sid: String, before messageID: String?) -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         let list = messages[sid] ?? []
         guard let messageID else { return list }
         let idx = list.firstIndex { (($0["info"] as? [String: Any])?["id"] as? String) == messageID } ?? list.count
@@ -381,37 +557,50 @@ final class AgentStore {
 
     func setMessages(_ sid: String, _ list: [[String: Any]]) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         messages[sid] = list
+        scheduleSave()
     }
 
     func todos(_ sid: String) -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         return todos[sid] ?? []
     }
 
     func setTodos(_ sid: String, _ list: [[String: Any]]) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         todos[sid] = list
+        scheduleSave()
     }
 
     func diffs(_ sid: String) -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         return diffs[sid] ?? []
+    }
+
+    private static func capped(_ text: String) -> String {
+        guard text.utf8.count > diffLimit else { return text }
+        return String(decoding: text.utf8.prefix(diffLimit), as: UTF8.self)
     }
 
     func addDiff(_ sid: String, file: String, before: String, after: String) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
         let additions = after.split(separator: "\n", omittingEmptySubsequences: false).count
         let removals = before.split(separator: "\n", omittingEmptySubsequences: false).count
         var list = diffs[sid] ?? []
         list.removeAll { ($0["file"] as? String) == file }
         list.append([
             "file": file,
-            "before": before,
-            "after": after,
+            "before": Self.capped(before),
+            "after": Self.capped(after),
             "additions": max(0, additions - 1),
             "deletions": max(0, removals - 1)
         ])
         diffs[sid] = list
+        scheduleSave()
     }
 }

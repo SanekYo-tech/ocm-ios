@@ -1,11 +1,33 @@
 import SwiftUI
 
+/// Position of the transcript's bottom anchor in window coordinates.
+private struct ChatBottomAnchorKey: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
+}
+
+/// Top edge of the composer, i.e. the visible bottom of the transcript.
+private struct ComposerTopKey: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
+}
+
 struct NativeChatView: View {
     @EnvironmentObject var store: NativeChatStore
+    @EnvironmentObject var account: NativeAccountModel
     @State private var text = ""
     @FocusState private var focused: Bool
     @State private var showError = false
     @State private var showAccount = false
+    @State private var anchorY: CGFloat?
+    @State private var composerY: CGFloat?
+    @State private var nearBottom = true
+
+    /// Follow the stream only while the user is already at the end of the transcript.
+    private var isNearBottom: Bool {
+        guard let anchorY, let composerY else { return true }
+        return anchorY - composerY < 120
+    }
 
     var body: some View {
         NavigationStack {
@@ -19,9 +41,16 @@ struct NativeChatView: View {
                             } else {
                                 ForEach(store.messages) { message in
                                     MessageView(message: message)
+                                        .equatable()
                                 }
                             }
                             Color.clear.frame(height: 1).id("bottom")
+                                .background(
+                                    GeometryReader { geo in
+                                        Color.clear.preference(key: ChatBottomAnchorKey.self,
+                                                               value: geo.frame(in: .global).minY)
+                                    }
+                                )
                         }
                         .padding(.horizontal, 14)
                         .padding(.top, 10)
@@ -29,14 +58,40 @@ struct NativeChatView: View {
                     }
                     .scrollDismissesKeyboard(.interactively)
                     .onChange(of: store.scrollTick) {
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        if isNearBottom {
                             proxy.scrollTo("bottom", anchor: .bottom)
                         }
                     }
                     .onChange(of: store.currentSessionID) {
                         proxy.scrollTo("bottom", anchor: .bottom)
                     }
+                    .overlay(alignment: .bottomTrailing) {
+                        if !nearBottom {
+                            Button {
+                                proxy.scrollTo("bottom", anchor: .bottom)
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(OCTheme.text)
+                                    .frame(width: 36, height: 36)
+                                    .background(OCTheme.bg3, in: Circle())
+                                    .overlay(Circle().strokeBorder(OCTheme.line, lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Вниз")
+                            .padding(.trailing, 14)
+                            .padding(.bottom, 12)
+                        }
+                    }
                 }
+            }
+            .onPreferenceChange(ChatBottomAnchorKey.self) { value in
+                anchorY = value
+                nearBottom = isNearBottom
+            }
+            .onPreferenceChange(ComposerTopKey.self) { value in
+                composerY = value
+                nearBottom = isNearBottom
             }
             .navigationTitle(store.currentTitle)
             .navigationBarTitleDisplayMode(.inline)
@@ -48,11 +103,13 @@ struct NativeChatView: View {
                         Image(systemName: "line.3.horizontal")
                     }
                     .tint(OCTheme.text)
+                    .accessibilityLabel("Сессии")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
                         if store.busy {
                             ProgressView().controlSize(.small).tint(OCTheme.accent)
+                                .accessibilityLabel("Агент работает")
                         }
                         Button {
                             store.newSession()
@@ -60,6 +117,7 @@ struct NativeChatView: View {
                             Image(systemName: "square.and.pencil")
                         }
                         .tint(OCTheme.accent)
+                        .accessibilityLabel("Новая сессия")
                     }
                 }
             }
@@ -72,9 +130,11 @@ struct NativeChatView: View {
                     .presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $store.showingModels) {
-                ModelPickerView(store: store)
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
+                NavigationStack {
+                    ModelPickerView(store: store)
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
             .alert(quotaError ? "Нужен вход" : "Ошибка", isPresented: Binding(
                 get: { store.errorMessage != nil },
@@ -92,10 +152,10 @@ struct NativeChatView: View {
             }
             .sheet(isPresented: $showAccount) {
                 NavigationStack {
-                    AccountView(account: NativeAccountModel())
+                    AccountView(account: account)
                 }
             }
-            .onAppear { store.bootstrap() }
+            .task { await store.bootstrap() }
         }
         .tint(OCTheme.accent)
     }
@@ -105,17 +165,16 @@ struct NativeChatView: View {
             Spacer(minLength: 70)
             OpenCodeMark(size: 54)
                 .padding(.bottom, 4)
+                .accessibilityHidden(true)
             Text("OpenCode")
-                .font(.system(size: 26, weight: .semibold))
+                .font(.title.weight(.semibold))
                 .foregroundStyle(OCTheme.text)
-            Text(AgentPaths.workspace.path)
-                .font(.system(size: 11, design: .monospaced))
+            Text("На iPhone → OpenCode")
+                .font(.caption2)
                 .foregroundStyle(OCTheme.muted)
-                .lineLimit(1)
-                .truncationMode(.middle)
                 .padding(.horizontal, 30)
-            Text("Опиши задачу — агент прочитает файлы, выполнит команды и покажет изменения. Git и Python (beta) работают локально.")
-                .font(.system(size: 14))
+            Text("Опишите задачу — агент прочитает файлы, выполнит команды и покажет изменения. Git и Python (beta) работают локально.")
+                .font(.subheadline)
                 .foregroundStyle(OCTheme.muted)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
@@ -137,10 +196,11 @@ struct NativeChatView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(OCTheme.accent)
+                    .accessibilityHidden(true)
                 Text(title)
-                    .font(.system(size: 13))
+                    .font(.footnote)
                     .foregroundStyle(OCTheme.text)
                 Spacer(minLength: 0)
             }
@@ -160,32 +220,33 @@ struct NativeChatView: View {
         VStack(spacing: 0) {
             HStack(alignment: .bottom, spacing: 8) {
                 Menu {
-                    ForEach(["build", "plan"], id: \.self) { name in
+                    ForEach(store.agentMenu) { agent in
                         Button {
-                            store.setAgent(name)
+                            store.setAgent(agent.name)
                         } label: {
-                            if store.selectedAgent == name {
-                                Label(name, systemImage: "checkmark")
+                            if store.selectedAgent == agent.name {
+                                Label(agent.name, systemImage: "checkmark")
                             } else {
-                                Text(name)
+                                Text(agent.name)
                             }
                         }
                     }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "hammer")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
                         Text(store.selectedAgent)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.caption.weight(.medium))
                     }
                     .foregroundStyle(OCTheme.muted)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
                     .background(OCTheme.bg3, in: Capsule())
                 }
+                .accessibilityLabel("Агент: \(store.selectedAgent)")
 
                 TextField("Спросите что угодно…", text: $text, axis: .vertical)
-                    .font(.system(size: 15))
+                    .font(.subheadline)
                     .foregroundStyle(OCTheme.text)
                     .lineLimit(1...8)
                     .focused($focused)
@@ -202,12 +263,13 @@ struct NativeChatView: View {
                     }
                 } label: {
                     Image(systemName: store.busy ? "stop.fill" : "arrow.up")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.subheadline.weight(.bold))
                         .foregroundStyle(store.busy ? Color.white : Color.black)
                         .frame(width: 32, height: 32)
                         .background(store.busy ? OCTheme.red : OCTheme.accent, in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(store.busy ? "Остановить" : "Отправить")
                 .disabled(!store.busy && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .opacity(!store.busy && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
             }
@@ -221,21 +283,23 @@ struct NativeChatView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "cpu")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(modelName)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.caption2.weight(.semibold))
+                            .accessibilityHidden(true)
+                        Text(store.modelName)
+                            .font(.caption.weight(.medium))
                             .lineLimit(1)
                     }
                     .foregroundStyle(OCTheme.muted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Модель: \(store.modelName)")
 
                 Spacer()
 
                 if !store.todos.isEmpty {
                     let done = store.todos.filter { ($0["status"] as? String) == "completed" }.count
                     Text("\(done)/\(store.todos.count) задач")
-                        .font(.system(size: 10.5))
+                        .font(.caption2)
                         .foregroundStyle(OCTheme.muted)
                 }
             }
@@ -246,16 +310,18 @@ struct NativeChatView: View {
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 4)
-        .background(.clear)
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(key: ComposerTopKey.self, value: geo.frame(in: .global).minY)
+            }
+        )
     }
 
+    /// Login or an API key gets the user past quota and 401 errors.
     private var quotaError: Bool {
         let text = (store.errorMessage ?? "").lowercased()
         return text.contains("квот") || text.contains("quota") || text.contains("лимит")
-    }
-
-    private var modelName: String {
-        store.models.first(where: { $0.id == store.selectedModel })?.name ?? store.selectedModel
+            || text.contains("нужен вход") || text.contains("api-ключ")
     }
 }
 
@@ -265,49 +331,68 @@ struct SessionListView: View {
     @State private var renameItem: NativeSession?
     @State private var renameText = ""
 
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter
+    }()
+
     var body: some View {
         NavigationStack {
-            List {
-                ForEach(store.sessions) { session in
-                    Button {
-                        store.openSession(session.id)
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: session.id == store.currentSessionID ? "circle.inset.filled" : "circle")
-                                .foregroundStyle(session.id == store.currentSessionID ? OCTheme.accent : OCTheme.muted)
-                                .font(.system(size: 13))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(session.title)
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(OCTheme.text)
-                                    .lineLimit(1)
-                                Text(dateText(session.updated))
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(OCTheme.muted)
+            Group {
+                if store.sessions.isEmpty {
+                    ContentUnavailableView {
+                        Label("Пока нет сессий", systemImage: "bubble.left.and.bubble.right")
+                            .foregroundStyle(OCTheme.muted)
+                    } description: {
+                        Text("Сессия создаётся вместе с первым сообщением")
+                            .foregroundStyle(OCTheme.muted)
+                    }
+                } else {
+                    List {
+                        ForEach(store.sessions) { session in
+                            Button {
+                                store.openSession(session.id)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: session.id == store.currentSessionID ? "circle.inset.filled" : "circle")
+                                        .foregroundStyle(session.id == store.currentSessionID ? OCTheme.accent : OCTheme.muted)
+                                        .font(.footnote)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(session.title)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(OCTheme.text)
+                                            .lineLimit(1)
+                                        Text(dateText(session.updated))
+                                            .font(.caption2)
+                                            .foregroundStyle(OCTheme.muted)
+                                    }
+                                    Spacer()
+                                }
+                                .contentShape(Rectangle())
                             }
-                            Spacer()
+                            .buttonStyle(.plain)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    store.deleteSession(session.id)
+                                } label: {
+                                    Label("Удалить", systemImage: "trash")
+                                }
+                                Button {
+                                    renameItem = session
+                                    renameText = session.title
+                                } label: {
+                                    Label("Имя", systemImage: "pencil")
+                                }
+                                .tint(OCTheme.blue)
+                            }
                         }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) {
-                            store.deleteSession(session.id)
-                        } label: {
-                            Label("Удалить", systemImage: "trash")
-                        }
-                        Button {
-                            renameItem = session
-                            renameText = session.title
-                        } label: {
-                            Label("Имя", systemImage: "pencil")
-                        }
-                        .tint(OCTheme.blue)
-                    }
+                    .scrollContentBackground(.hidden)
                 }
             }
-            .scrollContentBackground(.hidden)
             .background(OCTheme.bg)
             .navigationTitle("Сессии")
             .navigationBarTitleDisplayMode(.inline)
@@ -322,6 +407,7 @@ struct SessionListView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                    .accessibilityLabel("Новая сессия")
                 }
             }
             .alert("Переименовать", isPresented: Binding(
@@ -344,65 +430,98 @@ struct SessionListView: View {
     private func dateText(_ ms: Int64) -> String {
         guard ms > 0 else { return "" }
         let date = Date(timeIntervalSince1970: Double(ms) / 1000)
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .short
-        return f.localizedString(for: date, relativeTo: Date())
+        return Self.relativeFormatter.localizedString(for: date, relativeTo: Date())
     }
 }
 
 struct ModelPickerView: View {
     @ObservedObject var store: NativeChatStore
+    /// Sheets get a «Закрыть» button; when Settings pushes this view its back button does that.
+    var showsCloseButton = true
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            List {
-                if store.models.isEmpty {
-                    HStack {
-                        ProgressView()
-                        Text("Загружаем модели…").foregroundStyle(OCTheme.muted)
-                    }
-                } else {
-                    let free = store.models.filter(\.free)
-                    let paid = store.models.filter { !$0.free }
-                    if !free.isEmpty {
-                        Section("Бесплатные") {
-                            ForEach(free, id: \.id) { model in row(model) }
-                        }
-                    }
-                    if !paid.isEmpty {
-                        Section("Платные / по ключу") {
-                            ForEach(paid, id: \.id) { model in row(model) }
-                        }
-                    }
-                    Section {
-                        Text("Бесплатные модели идут через точный Bun/BoringSSL TLS-стек OpenCode. Если Console всё равно вернёт 429, попробуй новый чат или платную модель.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(OCTheme.muted)
+        List {
+            if store.models.isEmpty {
+                HStack {
+                    ProgressView()
+                    Text("Загружаем модели…").foregroundStyle(OCTheme.muted)
+                }
+            } else {
+                Section {
+                    defaultRow
+                }
+                let free = store.models.filter(\.free)
+                let paid = store.models.filter { !$0.free }
+                if !free.isEmpty {
+                    Section("Бесплатные") {
+                        ForEach(free, id: \.id) { model in row(model) }
                     }
                 }
-            }
-            .scrollContentBackground(.hidden)
-            .background(OCTheme.bg)
-            .navigationTitle("Модель")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Закрыть") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task {
-                            await ZenClient.shared.refreshCatalog()
-                            await MainActor.run { store.models = ZenClient.shared.selectableModels }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
+                if !paid.isEmpty {
+                    Section("Платные / по ключу") {
+                        ForEach(paid, id: \.id) { model in row(model) }
                     }
+                }
+                Section {
+                    Text("Бесплатные модели идут через точный Bun/BoringSSL TLS-стек OpenCode. Если Console всё равно вернёт 429, попробуйте новый чат или платную модель.")
+                        .font(.caption)
+                        .foregroundStyle(OCTheme.muted)
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(OCTheme.bg)
+        .navigationTitle("Модель")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if showsCloseButton {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Закрыть") { dismiss() }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await store.refreshCatalog() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("Обновить")
+            }
+        }
         .tint(OCTheme.accent)
+    }
+
+    /// The choice is a per-agent override: without one config.json decides.
+    private var defaultRow: some View {
+        Button {
+            store.clearModelOverride()
+            dismiss()
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Как в config.json")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(OCTheme.text)
+                    Text(defaultModelText)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(OCTheme.muted)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if store.selectedModel.isEmpty {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(OCTheme.accent)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var defaultModelText: String {
+        let id = store.configAgentModels[store.selectedAgent] ?? store.configModel
+        return id.isEmpty ? "модель по умолчанию" : id
     }
 
     private func row(_ model: ZenModel) -> some View {
@@ -413,17 +532,17 @@ struct ModelPickerView: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(model.name)
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(OCTheme.text)
                     Text("\(model.id) · \(contextText(model.context))")
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(OCTheme.muted)
                         .lineLimit(1)
                 }
                 Spacer()
                 if model.free {
-                    Text("free")
-                        .font(.system(size: 10, weight: .semibold))
+                    Text("бесплатно")
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(OCTheme.green)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)

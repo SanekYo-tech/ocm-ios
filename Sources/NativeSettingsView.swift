@@ -4,8 +4,9 @@ import UserNotifications
 
 struct NativeSettingsView: View {
     @EnvironmentObject var chat: NativeChatStore
-    @StateObject private var account = NativeAccountModel()
+    @EnvironmentObject var account: NativeAccountModel
     @AppStorage("ocm.notifications") private var notifications = false
+    @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
 
     var body: some View {
         NavigationStack {
@@ -16,13 +17,14 @@ struct NativeSettingsView: View {
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "person.crop.circle")
-                                .font(.system(size: 22))
+                                .font(.title2)
                                 .foregroundStyle(OCTheme.accent)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(account.email ?? "Не выполнен вход")
-                                    .font(.system(size: 14, weight: .medium))
+                                    .font(.subheadline.weight(.medium))
                                 Text(account.subtitle)
-                                    .font(.system(size: 11.5))
+                                    .font(.caption)
                                     .foregroundStyle(OCTheme.muted)
                             }
                         }
@@ -31,12 +33,12 @@ struct NativeSettingsView: View {
 
                 Section("Модель") {
                     NavigationLink {
-                        ModelPickerView(store: chat)
+                        ModelPickerView(store: chat, showsCloseButton: false)
                     } label: {
                         HStack {
                             Label("Модель", systemImage: "cpu")
                             Spacer()
-                            Text(chat.models.first(where: { $0.id == chat.selectedModel })?.name ?? chat.selectedModel)
+                            Text(chat.modelName)
                                 .foregroundStyle(OCTheme.muted)
                                 .lineLimit(1)
                         }
@@ -48,8 +50,9 @@ struct NativeSettingsView: View {
                             get: { chat.selectedAgent },
                             set: { chat.setAgent($0) }
                         )) {
-                            Text("build").tag("build")
-                            Text("plan").tag("plan")
+                            ForEach(chat.agentMenu) { agent in
+                                Text(agent.name).tag(agent.name)
+                            }
                         }
                         .labelsHidden()
                         .tint(OCTheme.muted)
@@ -63,27 +66,31 @@ struct NativeSettingsView: View {
                         Label("config.json", systemImage: "curlybraces")
                     }
                     HStack {
-                        Label("Workspace", systemImage: "folder")
+                        Label("Рабочая папка", systemImage: "folder")
                         Spacer()
-                        Text("OpenCode")
+                        Text("На iPhone → OpenCode")
                             .foregroundStyle(OCTheme.muted)
                     }
-                    Text(AgentPaths.workspace.path)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(OCTheme.muted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
                 }
 
                 Section("Уведомления") {
-                    Toggle(isOn: Binding(
-                        get: { notifications },
-                        set: { value in
-                            notifications = value
-                            if value { requestNotifications() }
+                    if notificationStatus == .denied {
+                        // The toggle cannot grant permission; send the user to the system settings.
+                        Button {
+                            openSystemSettings()
+                        } label: {
+                            Label("Уведомления запрещены — открыть Настройки iPhone", systemImage: "bell.slash")
                         }
-                    )) {
-                        Label("Завершение задач", systemImage: "bell")
+                    } else {
+                        Toggle(isOn: Binding(
+                            get: { notifications },
+                            set: { value in
+                                notifications = value
+                                if value { requestNotifications() }
+                            }
+                        )) {
+                            Label("Завершение задач", systemImage: "bell")
+                        }
                     }
                 }
 
@@ -107,8 +114,8 @@ struct NativeSettingsView: View {
                 }
 
                 Section {
-                    Text("Бесплатные модели OpenCode Zen пробуются автоматически. Если серверная квота исчерпана — войди в аккаунт или добавь API-ключ. Git и Python (beta) работают на устройстве.")
-                        .font(.system(size: 12))
+                    Text("Бесплатные модели OpenCode Zen пробуются автоматически. Если серверная квота исчерпана — войдите в аккаунт или добавьте API-ключ. Git и Python (beta) работают на устройстве.")
+                        .font(.caption)
                         .foregroundStyle(OCTheme.muted)
                 }
             }
@@ -118,16 +125,39 @@ struct NativeSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .tint(OCTheme.accent)
-        .onAppear { account.refresh() }
+        .onAppear {
+            account.refresh()
+            refreshNotificationStatus()
+        }
+    }
+
+    private func openSystemSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
     }
 
     private func requestNotifications() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             UserDefaults.standard.set(granted, forKey: "ocm.notifications")
+            Task { @MainActor in
+                self.notifications = granted
+                self.refreshNotificationStatus()
+            }
+        }
+    }
+
+    private func refreshNotificationStatus() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            Task { @MainActor in
+                self.notificationStatus = settings.authorizationStatus
+            }
         }
     }
 }
 
+/// One instance lives on `RootView` and is shared by the chat sheet and Settings;
+/// `ZenClient.onAuthEvent` is a single slot, so every extra instance would steal it.
 @MainActor
 final class NativeAccountModel: ObservableObject {
     @Published var email: String?
@@ -175,6 +205,7 @@ final class NativeAccountModel: ObservableObject {
         zen.logout()
         stage = "idle"
         refresh()
+        notifyAuthChanged()
     }
 
     func saveKey(_ value: String) {
@@ -188,6 +219,12 @@ final class NativeAccountModel: ObservableObject {
         ServerConfig.shared.zenKey = key
         refresh()
         error = nil
+        notifyAuthChanged()
+    }
+
+    /// The selectable models depend on the credential.
+    private func notifyAuthChanged() {
+        NotificationCenter.default.post(name: .ocmAuthOrConfigChanged, object: self)
     }
 
     private func handle(_ event: [String: Any]) {
@@ -204,6 +241,11 @@ final class NativeAccountModel: ObservableObject {
             stage = "done"
             refresh()
             error = nil
+            notifyAuthChanged()
+        case "signed_out", "signedout", "logout":
+            stage = "idle"
+            refresh()
+            notifyAuthChanged()
         case "error":
             error = event["error"] as? String
             stage = "error"
@@ -218,6 +260,7 @@ struct AccountView: View {
     @State private var key = ""
     @State private var showKey = false
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .title) private var codeSize: CGFloat = 28
 
     var body: some View {
         List {
@@ -226,14 +269,15 @@ struct AccountView: View {
                     ZStack {
                         Circle().fill(OCTheme.bg3).frame(width: 52, height: 52)
                         Image(systemName: account.email == nil ? "person" : "person.fill.checkmark")
-                            .font(.system(size: 21))
+                            .font(.title2)
                             .foregroundStyle(OCTheme.accent)
+                            .accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(account.email ?? "Бесплатный режим")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.callout.weight(.semibold))
                         Text(account.email == nil ? "Можно войти, чтобы получить личную квоту" : "Квота OpenCode Zen привязана к аккаунту")
-                            .font(.system(size: 12))
+                            .font(.caption)
                             .foregroundStyle(OCTheme.muted)
                     }
                 }
@@ -245,10 +289,10 @@ struct AccountView: View {
                     if let code = account.code {
                         VStack(spacing: 12) {
                             Text("Код входа")
-                                .font(.system(size: 12))
+                                .font(.caption)
                                 .foregroundStyle(OCTheme.muted)
                             Text(code)
-                                .font(.system(size: 28, weight: .bold, design: .monospaced))
+                                .font(.system(size: codeSize, weight: .bold, design: .monospaced))
                                 .tracking(3)
                                 .foregroundStyle(OCTheme.accent)
                             if let authURL = account.authURL, let url = URL(string: authURL) {
@@ -264,7 +308,7 @@ struct AccountView: View {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
                                 Text("Ожидаем подтверждение в браузере")
-                                    .font(.system(size: 12))
+                                    .font(.caption)
                                     .foregroundStyle(OCTheme.muted)
                             }
                         }
@@ -290,8 +334,8 @@ struct AccountView: View {
                     } label: {
                         Label("Войти через Google / GitHub", systemImage: "person.badge.key")
                     }
-                    Text("Откроется opencode.ai. Выбери Google или GitHub, подтверди вход — код уже будет подставлен.")
-                        .font(.system(size: 12))
+                    Text("Откроется opencode.ai. Выберите Google или GitHub и подтвердите вход — код уже будет подставлен.")
+                        .font(.caption)
                         .foregroundStyle(OCTheme.muted)
                 }
                 Section("Свой API-ключ OpenCode Console") {
@@ -314,7 +358,7 @@ struct AccountView: View {
             if let error = account.error {
                 Section {
                     Text(error)
-                        .font(.system(size: 13))
+                        .font(.footnote)
                         .foregroundStyle(OCTheme.red)
                 }
             }
@@ -329,7 +373,7 @@ struct AccountView: View {
 
             Section {
                 Text("Бесплатные модели работают через анонимный режим OpenCode. Серверная квота может быть исчерпана — это не ошибка приложения. Вход или ключ дают личный лимит.")
-                    .font(.system(size: 11.5))
+                    .font(.caption)
                     .foregroundStyle(OCTheme.muted)
             }
         }
@@ -343,17 +387,27 @@ struct AccountView: View {
 
 struct ConfigEditorView: View {
     @State private var text = ""
+    @State private var original = ""
+    /// Modification time of config.json as it was loaded or saved.
+    @State private var modified: Date?
     @State private var loaded = false
     @State private var error: String?
     @State private var saved = false
+    @State private var externallyChanged = false
+    @State private var confirmOverwrite = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    private static let defaultText = "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"model\": \"opencode/big-pickle\"\n}\n"
+
+    private var changed: Bool { text != original }
 
     var body: some View {
         ZStack {
             OCTheme.bg.ignoresSafeArea()
             if loaded {
                 TextEditor(text: $text)
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(OCTheme.text)
                     .scrollContentBackground(.hidden)
                     .background(OCTheme.bg)
@@ -380,10 +434,22 @@ struct ConfigEditorView: View {
         } message: {
             Text(error ?? "")
         }
+        .alert("Файл изменён извне", isPresented: $externallyChanged) {
+            Button("Перезагрузить") { Task { await load() } }
+            Button("Оставить мои правки", role: .cancel) {}
+        } message: {
+            Text("Файл изменён извне — перезагрузить? Несохранённые правки будут потеряны.")
+        }
+        .confirmationDialog("Сохранить изменения?", isPresented: $confirmOverwrite, titleVisibility: .visible) {
+            Button("Перезаписать", role: .destructive) { write() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("config.json изменён извне после того, как он был открыт. Перезапись сотрёт эти изменения.")
+        }
         .overlay(alignment: .top) {
             if saved {
                 Text("Сохранено")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(OCTheme.green)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -392,33 +458,68 @@ struct ConfigEditorView: View {
                     .transition(.opacity)
             }
         }
-        .onAppear(perform: load)
+        .interactiveDismissDisabled(changed)
+        .task { await load() }
+        .onChange(of: scenePhase) { _, phase in
+            // The Files app or the agent may have edited config.json in place.
+            if phase == .active { checkExternalChange() }
+        }
     }
 
-    private func load() {
-        guard !loaded else { return }
-        if let value = try? String(contentsOf: AgentPaths.userConfigFile, encoding: .utf8) {
-            text = value
-        } else {
-            text = "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"model\": \"opencode/big-pickle\"\n}\n"
+    @MainActor
+    private func load() async {
+        let target = AgentPaths.userConfigFile
+        do {
+            let contents = try await EditorFileIO.read(target)
+            text = contents.isText ? contents.text : Self.defaultText
+            modified = contents.modified
+        } catch {
+            text = Self.defaultText
+            modified = nil
         }
+        original = text
+        externallyChanged = false
         loaded = true
     }
 
-    private func save() {
+    private func checkExternalChange() {
+        guard loaded else { return }
+        if let modified, EditorFileIO.modificationDate(AgentPaths.userConfigFile) != modified {
+            externallyChanged = true
+        }
+    }
+
+    @discardableResult
+    private func save() -> Bool {
         guard let data = stripJSONC(text).data(using: .utf8),
               (try? JSONSerialization.jsonObject(with: data)) != nil else {
             error = "Неверный JSON"
-            return
+            return false
         }
+        if let modified, EditorFileIO.modificationDate(AgentPaths.userConfigFile) != modified {
+            confirmOverwrite = true
+            return false
+        }
+        return write()
+    }
+
+    @discardableResult
+    private func write() -> Bool {
         do {
-            try text.write(to: AgentPaths.userConfigFile, atomically: true, encoding: .utf8)
-            AgentEngine.shared.reloadConfig()
-            saved = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { saved = false }
+            try EditorFileIO.write(text, to: AgentPaths.userConfigFile)
         } catch {
             self.error = error.localizedDescription
+            return false
         }
+        modified = EditorFileIO.modificationDate(AgentPaths.userConfigFile)
+        original = text
+        externallyChanged = false
+        AgentEngine.shared.reloadConfig()
+        // Models, agents and the API key may have changed.
+        NotificationCenter.default.post(name: .ocmAuthOrConfigChanged, object: nil)
+        saved = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { saved = false }
+        return true
     }
 }
 
@@ -439,11 +540,11 @@ struct DiagnosticsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Проверка локального окружения. Python загружается динамически: если рантайм не подходит устройству, вы получите ошибку, а не вылет.")
-                    .font(.system(size: 12))
+                    .font(.caption)
                     .foregroundStyle(OCTheme.muted)
 
                 Text(requestInfo)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(OCTheme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
@@ -465,7 +566,7 @@ struct DiagnosticsView: View {
                 }
 
                 Text(output.isEmpty ? "Результат появится здесь" : output)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(OCTheme.text)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -485,11 +586,12 @@ struct DiagnosticsView: View {
         } label: {
             HStack {
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.footnote.weight(.medium))
                 Spacer()
                 Image(systemName: "play.fill")
-                    .font(.system(size: 11))
+                    .font(.caption2)
                     .foregroundStyle(OCTheme.accent)
+                    .accessibilityHidden(true)
             }
             .foregroundStyle(OCTheme.text)
             .padding(.horizontal, 13)
@@ -532,6 +634,13 @@ struct DiagnosticsView: View {
 }
 
 struct AboutView: View {
+    /// Bundled by the build; nil when the resource is missing.
+    private static let licenses: String? = {
+        guard let url = Bundle.main.url(forResource: "THIRD_PARTY", withExtension: "md"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return text
+    }()
+
     private var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
     }
@@ -541,34 +650,70 @@ struct AboutView: View {
             Section {
                 VStack(spacing: 10) {
                     OpenCodeMark(size: 48)
+                        .accessibilityHidden(true)
                     Text("OpenCode iOS")
-                        .font(.system(size: 20, weight: .semibold))
-                    Text("v\(version) · on-device agent")
-                        .font(.system(size: 12))
+                        .font(.title3.weight(.semibold))
+                    Text("v\(version) · агент на устройстве")
+                        .font(.caption)
                         .foregroundStyle(OCTheme.muted)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
             }
             Section {
-                Text("Локальный workspace, AI-агент, Unix-терминал ios_system, git через libgit2 и Python 3.13. Всё работает на iPhone; компьютер нужен только для подписи IPA.")
-                    .font(.system(size: 13))
+                Text("Локальная рабочая папка, AI-агент, Unix-терминал ios_system, git через libgit2 и Python 3.13. Всё работает на iPhone; компьютер нужен только для подписи IPA.")
+                    .font(.footnote)
             }
             Section("Ограничения iOS") {
                 Text("Нет Node.js/npm и компиляторов. Python beta без pip, ssl/sqlite3 включены. Git поддерживает init/status/add/commit/log/diff/branch/checkout; pull/push пока нет.")
-                    .font(.system(size: 12))
+                    .font(.caption)
                     .foregroundStyle(OCTheme.muted)
             }
             Section {
                 Link("OpenCode", destination: URL(string: "https://opencode.ai")!)
                 Link("ios_system / a-Shell", destination: URL(string: "https://github.com/holzschu/ios_system")!)
             }
-            Section {
+            if let text = Self.licenses {
+                Section {
+                    NavigationLink {
+                        LicensesView(text: text)
+                    } label: {
+                        Label("Сторонние библиотеки", systemImage: "doc.text")
+                    }
+                }
             }
         }
         .scrollContentBackground(.hidden)
         .background(OCTheme.bg)
         .navigationTitle("О приложении")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct LicensesView: View {
+    let text: String
+    @State private var attributed: AttributedString?
+
+    var body: some View {
+        ScrollView {
+            Group {
+                if let attributed {
+                    Text(attributed)
+                } else {
+                    Text(text)
+                }
+            }
+            .font(.system(.caption, design: .monospaced))
+            .foregroundStyle(OCTheme.text)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+        }
+        .background(OCTheme.bg)
+        .navigationTitle("Сторонние библиотеки")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            attributed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .full))
+        }
     }
 }
