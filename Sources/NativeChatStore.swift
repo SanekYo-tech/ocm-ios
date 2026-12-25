@@ -113,12 +113,12 @@ final class NativeChatStore: ObservableObject {
         }
         models = ZenClient.shared.selectableModels
         engine.eventHandler = { [weak self] payload in
-            Task { [weak self] in await MainActor.run { self?.handle(payload) } }
+            Task { @MainActor [weak self] in self?.handle(payload) }
         }
         authObserver = NotificationCenter.default.addObserver(
             forName: .ocmAuthOrConfigChanged, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { [weak self] in await MainActor.run { self?.authChanged() } }
+            Task { @MainActor [weak self] in self?.authChanged() }
         }
     }
 
@@ -597,15 +597,17 @@ final class NativeChatStore: ObservableObject {
     private func postNotification(title: String, sessionID: String?, body: String?) {
         guard UserDefaults.standard.bool(forKey: "ocm.notifications"),
               UIApplication.shared.applicationState == .background else { return }
-        let content = UNMutableNotificationContent()
-        content.title = title
         let detail = body ?? sessions.first(where: { $0.id == sessionID })?.title
-        if let detail, !detail.isEmpty { content.body = detail }
-        content.sound = .default
-        let center = UNUserNotificationCenter.current()
-        center.getNotificationSettings { settings in
+        // Everything the task needs is created inside it: only Sendable values are captured.
+        Task { @MainActor in
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
             guard settings.authorizationStatus == .authorized else { return }
-            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            let content = UNMutableNotificationContent()
+            content.title = title
+            if let detail, !detail.isEmpty { content.body = detail }
+            content.sound = .default
+            try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
     }
 

@@ -366,18 +366,23 @@ final class ZenClient {
                                        free: priceIn == 0 && priceOut == 0, tools: tools, reasoning: reasoning))
             }
             guard !parsed.isEmpty else { return }
-            lock.lock()
-            // Merge by id instead of replacing the list: the built-in models stay
-            // selectable even when the catalog is partial or lacks them.
-            var merged = catalog
-            for m in parsed {
-                if let i = merged.firstIndex(where: { $0.id == m.id }) { merged[i] = m } else { merged.append(m) }
-            }
-            catalog = merged
-            lock.unlock()
+            mergeCatalog(parsed)
         } catch {
             // offline: fallback list stays
         }
+    }
+
+    /// Merges by id instead of replacing the list: the built-in models stay
+    /// selectable even when the catalog is partial or lacks them. Synchronous,
+    /// so the lock is never held across an `await`.
+    private func mergeCatalog(_ parsed: [ZenModel]) {
+        lock.lock()
+        defer { lock.unlock() }
+        var merged = catalog
+        for m in parsed {
+            if let i = merged.firstIndex(where: { $0.id == m.id }) { merged[i] = m } else { merged.append(m) }
+        }
+        catalog = merged
     }
 
     // MARK: - auth / token
@@ -426,22 +431,29 @@ final class ZenClient {
     }
 
     /// Single-flight refresh: concurrent callers await the one in-flight request.
-    private func refreshToken() async -> String? {
+    /// Returns the refresh task to await: the one already running, or a new one
+    /// registered by this call. Synchronous, so no lock is held across an `await`.
+    private func claimRefresh() -> Task<String?, Never> {
         refreshLock.lock()
-        if let inFlight = refreshTask {
-            refreshLock.unlock()
-            return await inFlight.value
-        }
+        defer { refreshLock.unlock() }
+        if let inFlight = refreshTask { return inFlight }
         let task = Task<String?, Never> { [weak self] in
             guard let self else { return nil }
             return await self.performTokenRefresh()
         }
         refreshTask = task
-        refreshLock.unlock()
-        let token = await task.value
+        return task
+    }
+
+    private func releaseRefresh() {
         refreshLock.lock()
         refreshTask = nil
         refreshLock.unlock()
+    }
+
+    private func refreshToken() async -> String? {
+        let token = await claimRefresh().value
+        releaseRefresh()
         return token
     }
 

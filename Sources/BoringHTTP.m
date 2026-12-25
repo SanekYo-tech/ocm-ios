@@ -41,7 +41,7 @@ static NSError *BoringError(BoringHTTPErrorCode code, NSString *message, NSStrin
 
 /// Text of the oldest error on this thread's OpenSSL error queue.
 static NSString *BoringTLSErrorString(void) {
-    unsigned long code = ERR_get_error();
+    uint32_t code = ERR_get_error();
     if (!code) return @"unknown error";
     char buffer[256] = {0};
     ERR_error_string_n(code, buffer, sizeof(buffer));

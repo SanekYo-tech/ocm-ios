@@ -49,18 +49,14 @@ enum EditorFileIO {
         final class Outcome { var error: Error? }
         let outcome = Outcome()
         var coordinationError: NSError?
-        do {
-            try NSFileCoordinator(filePresenter: nil).coordinate(
-                writingItemAt: url, options: .forReplacing, error: &coordinationError
-            ) { destination in
-                do {
-                    try data.write(to: destination, options: .atomic)
-                } catch {
-                    outcome.error = error
-                }
+        NSFileCoordinator(filePresenter: nil).coordinate(
+            writingItemAt: url, options: .forReplacing, error: &coordinationError
+        ) { destination in
+            do {
+                try data.write(to: destination, options: .atomic)
+            } catch {
+                outcome.error = error
             }
-        } catch {
-            outcome.error = error
         }
         if let failure = outcome.error { throw failure }
         if let coordinationError { throw coordinationError }
@@ -308,7 +304,8 @@ struct FileBrowserView: View {
         loading = false
     }
 
-    private static func list(_ directory: URL) throws -> [FileItem] {
+    /// Pure directory listing, free of main-actor isolation so it can run off the main thread.
+    nonisolated private static func list(_ directory: URL) throws -> [FileItem] {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory,

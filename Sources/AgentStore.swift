@@ -171,7 +171,7 @@ private func opencodeIdentifier(descending: Bool) -> String {
     }
     opencodeIDCounter &+= 1
     // 12 hex chars of time + 4 hex chars of counter + 10 random chars = the same length as before.
-    var value = (descending ? ~timestamp : timestamp) & 0xffff_ffff_ffff
+    let value = (descending ? ~timestamp : timestamp) & 0xffff_ffff_ffff
     var counter = opencodeIDCounter & 0xffff
     if descending { counter = ~counter & 0xffff }
     var result = hexPadded(value, 12) + hexPadded(counter, 4)
@@ -270,7 +270,9 @@ func shortError(_ error: Error) -> String {
 
 /// Thread-safe JSON-backed session store. Every mutation schedules a coalesced
 /// autosave; `saveNow()` flushes immediately (used when the app goes to background).
-final class AgentStore {
+// Every accessor takes `lock`, so the store is safe to use from any thread; the
+// conformance states that instead of relying on per-capture annotations.
+final class AgentStore: @unchecked Sendable {
     static let shared = AgentStore()
 
     private let lock = NSRecursiveLock()
@@ -298,12 +300,16 @@ final class AgentStore {
 
     // MARK: - loading
 
+    /// Synchronous, so the lock is never held across an `await`.
+    private var isLoadedNow: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isLoaded
+    }
+
     /// Loads the store once on a background queue; concurrent callers wait for that load.
     public func ensureLoaded() async {
-        lock.lock()
-        let done = isLoaded
-        lock.unlock()
-        if done { return }
+        if isLoadedNow { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             loadQueue.async { [weak self] in
                 guard let self else {
