@@ -9,3 +9,23 @@ xcuserdata/
 Vendor/boringssl/
 Vendor/BoringSSL/
 Vendor/BoringSSL.xcframework/
+
+# build leftovers
+Vendor/BoringSSL-build/
+.swiftpm/
+*.xcuserstate
+*.dSYM.zip
+
+# signing material – never commit
+*.p12
+*.cer
+*.mobileprovision
+*.certSigningRequest
+*.p8
+*.hmap
+
+# test output
+test-results/
+playwright-report/
+__pycache__/
+*.pyc

@@ -3,6 +3,7 @@ name: Build iOS IPA
 on:
   push:
     branches: [main, 'refactor/**']
+    paths-ignore: ['**/*.md', 'LICENSE', '.gitignore']
   pull_request:
   workflow_dispatch:
 
@@ -12,6 +13,10 @@ permissions:
 concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
@@ -23,6 +28,7 @@ jobs:
       PROJECT: OpenCodeMobile.xcodeproj
       APP_NAME: OpenCodeMobile
       XCODEGEN_VERSION: "2.46.0"
+      VERSION: "1.1.0"
 
     steps:
       - name: Checkout
@@ -40,7 +46,17 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Cache BoringSSL
+        id: bssl
+        uses: actions/cache@v4
+        with:
+          path: |
+            Vendor/BoringSSL.xcframework
+            Vendor/BoringSSL/include
+          key: boringssl-629a0ef2-macos-${{ hashFiles('scripts/build_boringssl_ios.sh', 'scripts/make_xcframework.sh', 'scripts/BoringSSL-Info.plist') }}
+
       - name: Build BoringSSL
+        if: steps.bssl.outputs.cache-hit != 'true'
         run: |
           chmod +x scripts/build_boringssl_ios.sh scripts/make_xcframework.sh
           ./scripts/build_boringssl_ios.sh
@@ -78,7 +94,7 @@ jobs:
             -sdk iphoneos \
             -archivePath "$ARCHIVE" \
             -derivedDataPath "$DERIVED" \
-            MARKETING_VERSION="1.1.0" \
+            MARKETING_VERSION="$VERSION" \
             CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -92,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/OpenCodeMobile.xcarchive/Products/Applications/$APP_NAME.app"
-          IPA="$RUNNER_TEMP/OpenCode-iOS-1.1.0-${GITHUB_RUN_NUMBER}.ipa"
+          IPA="$RUNNER_TEMP/OpenCode-iOS-$VERSION-${GITHUB_RUN_NUMBER}.ipa"
           if [ ! -d "$APP" ]; then
             echo "App not found at $APP" >&2
             find "$RUNNER_TEMP/OpenCodeMobile.xcarchive" -maxdepth 4 -type d >&2
@@ -105,15 +121,27 @@ jobs:
           # CPython extension modules must live inside the signed Python
           # framework. Sideloaders deep-sign frameworks; .so files left in
           # Resources were not re-signed and failed code-signature validation.
+          LIBDYN="$PAYLOAD_APP/python/lib/python3.13/lib-dynload"
           DYN="$PAYLOAD_APP/Frameworks/Python.framework/lib-dynload"
+          if [ ! -d "$LIBDYN" ]; then
+            echo "Python extension modules not found at $LIBDYN" >&2
+            exit 1
+          fi
           mkdir -p "$DYN"
-          cp -R "$PAYLOAD_APP/python/lib/python3.13/lib-dynload/." "$DYN/" 2>/dev/null || true
-          rm -rf "$PAYLOAD_APP/python/lib/python3.13/lib-dynload"
-          # Sideloaders and TrollStore expect nested code to have at least an
-          # ad-hoc signature before they re-sign the app.
-          find "$PAYLOAD_APP/Frameworks" -maxdepth 1 -name '*.framework' -print0 | while IFS= read -r -d '' fw; do
-            codesign --force --deep --sign - --timestamp=none "$fw" >/dev/null 2>&1 || true
-          done
+          cp -R "$LIBDYN/." "$DYN/"
+          rm -rf "$LIBDYN"
+          # Every nested Mach-O file needs at least an ad-hoc signature before
+          # sideloaders re-sign the app; lib-dynload is not a location
+          # `codesign --deep` visits, so each module is signed explicitly.
+          # A failure here must fail the build: otherwise ssl, sqlite3, zlib...
+          # die on device with "code signature invalid".
+          while IFS= read -r -d '' so; do
+            codesign --force --sign - --timestamp=none "$so"
+          done < <(find "$DYN" -name '*.so' -print0)
+          while IFS= read -r -d '' fw; do
+            codesign --force --deep --sign - --timestamp=none "$fw"
+          done < <(find "$PAYLOAD_APP/Frameworks" -maxdepth 1 -name '*.framework' -print0)
+          codesign --verify --deep --strict "$PAYLOAD_APP/Frameworks/Python.framework"
           cd "$RUNNER_TEMP/ipa"
           ditto -c -k --norsrc --keepParent Payload "$IPA"
           echo "IPA: $IPA"
@@ -121,14 +149,18 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
           lipo -archs "$APP/$APP_NAME"
           ls -lh "$IPA"
-          shasum -a 256 "$IPA"
+          (cd "$(dirname "$IPA")" && shasum -a 256 "$(basename "$IPA")" > "$(basename "$IPA").sha256")
+          cat "$IPA.sha256"
           echo "IPA_PATH=$IPA" >> "$GITHUB_ENV"
+          echo "SHA_PATH=$IPA.sha256" >> "$GITHUB_ENV"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: OpenCode-iOS-unsigned
-          path: ${{ env.IPA_PATH }}
+          path: |
+            ${{ env.IPA_PATH }}
+            ${{ env.SHA_PATH }}
           if-no-files-found: error
           retention-days: 14
 
@@ -138,7 +170,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ios-build-${{ github.run_number }}
-          name: OpenCode iOS 1.1.0 (build ${{ github.run_number }})
+          name: OpenCode iOS ${{ env.VERSION }} (build ${{ github.run_number }})
           body: |
             **OpenCode Mobile для iPhone — нативный интерфейс SwiftUI + Liquid Glass.**
 
@@ -147,11 +179,13 @@ jobs:
             Zen: API-ключ имеет приоритет над OAuth; с ключом выбираются платные модели (бесплатные Console разрешает только официальному OpenCode), ключи Go автоматически идут через `/inference/go`.
 
             Установка: `.ipa` без подписи. Подпишите своим Apple ID через Sideloadly, AltStore или SideStore.
-            Бесплатный Apple ID: 7 дней, затем переподписать. TrollStore — только iOS 14–17.0.
+            Бесплатный Apple ID: 7 дней, затем переподписать. TrollStore — только iOS 17.0 (приложение требует iOS 17+).
 
-            Требования: iOS 17+, arm64. Liquid Glass — на iOS 26; на iOS 17–25 используется material-fallback.
+            Требования: iOS 17+, arm64. Liquid Glass — на iOS 26; на iOS 17–18 используется material-fallback.
 
             Ограничения iOS: нет Node/npm и компиляторов; Python работает без pip, но с ssl/sqlite3; терминал использует встроенный набор Unix-команд.
-          files: ${{ env.IPA_PATH }}
+          files: |
+            ${{ env.IPA_PATH }}
+            ${{ env.SHA_PATH }}
           make_latest: true
           fail_on_unmatched_files: true

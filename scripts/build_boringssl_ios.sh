@@ -37,7 +37,7 @@ build_slice() {
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF \
     -DBORINGSSL_PREFIX=OCMBoring
-  cmake --build "$build" --target ssl crypto --parallel 2
+  cmake --build "$build" --target ssl crypto --parallel "$(sysctl -n hw.ncpu)"
 
   local fw="$FRAMEWORKS/$name/BoringSSL.framework"
   rm -rf "$FRAMEWORKS/$name"

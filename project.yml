@@ -14,14 +14,12 @@ settings:
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MACCATALYST: "NO"
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    CODE_SIGNING_ALLOWED: "NO"
-    CODE_SIGNING_REQUIRED: "NO"
-    CODE_SIGN_IDENTITY: ""
-    EXPANDED_CODE_SIGN_IDENTITY: ""
-    ONLY_ACTIVE_ARCH: "NO"
-    ARCHS: "arm64"
+    # Signing and architecture are CI-only concerns: ios.yml passes
+    # CODE_SIGNING_* / ARCHS on the command line, so the project stays
+    # runnable from Xcode on a device with the user's own team.
+    CLANG_ENABLE_OBJC_ARC: "YES"
     SKIP_INSTALL: "NO"
     ENABLE_USER_SCRIPT_SANDBOXING: "NO"
     SWIFT_OBJC_BRIDGING_HEADER: "Sources/Bridging-Header.h"
@@ -43,6 +41,7 @@ targets:
       - path: Resources/extraCommandsDictionary.plist
       - path: Resources/default-config.json
       - path: Resources/free-agent.json
+      - path: THIRD_PARTY.md
     dependencies:
       - framework: Vendor/ios_system.xcframework
         embed: true

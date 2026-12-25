@@ -1,0 +1,3 @@
+# Source files are stored with LF line endings in the index. Shell scripts
+# must stay LF on every platform: they run unchanged in GitHub Actions.
+*.sh text eol=lf
