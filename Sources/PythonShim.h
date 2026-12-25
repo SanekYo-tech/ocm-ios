@@ -7,4 +7,10 @@ BOOL OCMPythonAvailable(void);
 NSString *OCMPythonRun(NSString *command, NSString *cwd);
 int OCMPythonLastExit(void);
 
+// Interrupts the script that OCMPythonRun is currently executing: the script receives
+// KeyboardInterrupt at its next bytecode boundary, OCMPythonRun returns the output captured
+// so far and OCMPythonLastExit() reports 130. Thread-safe, callable from any thread while a
+// run is in progress; a call made when nothing runs is a harmless no-op.
+void OCMPythonCancel(void);
+
 NS_ASSUME_NONNULL_END
