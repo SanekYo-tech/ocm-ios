@@ -132,15 +132,26 @@ final class PathResolverTests: XCTestCase {
         XCTAssertTrue(PathResolver.isLexicallyInside(root, root: root))
         XCTAssertFalse(PathResolver.isLexicallyInside(URL(fileURLWithPath: "/wsx/a"), root: root))
         XCTAssertFalse(PathResolver.isLexicallyInside(URL(fileURLWithPath: "/"), root: root))
+        // `../x` from `/ws/a` is `/ws/x` (the same logical path a shell keeps for `cd ../x`).
         let logical = PathResolver.logicalURL("../x", root: root, base: URL(fileURLWithPath: "/ws/a", isDirectory: true))
-        XCTAssertEqual(PathResolver.normalize(logical.path), "/x")
+        XCTAssertEqual(PathResolver.normalize(logical.path), "/ws/x")
         XCTAssertEqual(PathResolver.normalize(PathResolver.logicalURL("~", root: root).path), "/ws/~")
     }
 
     func testResolvingSymlinksKeepsMissingLeaf() {
-        let missing = sandbox.root.appendingPathComponent("missing", isDirectory: true).appendingPathComponent("child")
-        let resolved = PathResolver.resolvingSymlinks(missing, fs: fs)
-        XCTAssertEqual(relativeToPhysical(resolved), "missing/child")
-        XCTAssertTrue(resolved.hasDirectoryPath)
+        // The directory-ness of the input is preserved: a directory URL in,
+        // a directory URL out.
+        let directory = sandbox.root.appendingPathComponent("missing", isDirectory: true)
+            .appendingPathComponent("child", isDirectory: true)
+        XCTAssertTrue(directory.hasDirectoryPath)
+        let resolvedDirectory = PathResolver.resolvingSymlinks(directory, fs: fs)
+        XCTAssertEqual(relativeToPhysical(resolvedDirectory), "missing/child")
+        XCTAssertTrue(resolvedDirectory.hasDirectoryPath)
+        // A file URL in, a file URL out.
+        let file = sandbox.root.appendingPathComponent("missing", isDirectory: true).appendingPathComponent("child")
+        XCTAssertFalse(file.hasDirectoryPath)
+        let resolvedFile = PathResolver.resolvingSymlinks(file, fs: fs)
+        XCTAssertEqual(relativeToPhysical(resolvedFile), "missing/child")
+        XCTAssertFalse(resolvedFile.hasDirectoryPath)
     }
 }

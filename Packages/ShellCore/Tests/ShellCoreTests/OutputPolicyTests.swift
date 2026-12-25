@@ -68,22 +68,43 @@ final class OutputPolicyTests: XCTestCase {
     }
 
     func testCapKeepsHeadAndTailWithExactMarker() {
+        // 10 000 lines of exactly 100 characters each, newline included.
+        let lines = (0..<10_000).map { index -> String in
+            let prefix = "line \(index) "
+            return prefix + String(repeating: "x", count: 99 - prefix.count) + "\n"
+        }
+        XCTAssertTrue(lines.allSatisfy { $0.count == 100 })
+        let input = lines.joined()
+        XCTAssertEqual(input.count, 1_000_000)
+        let capped = OutputPolicy.cap(input)
+        // The head is exactly 500 lines and ends with a newline; the tail is
+        // exactly 5 500 lines and already starts at a line boundary.
+        let head = lines[0..<500].joined()
+        let tail = lines[4_500..<10_000].joined()
+        XCTAssertEqual(head.count, 50_000)
+        XCTAssertEqual(tail.count, 550_000)
+        XCTAssertEqual(capped, head + marker + "\n" + tail)
+        XCTAssertEqual(capped.count, 50_000 + marker.count + 1 + 550_000)
+        XCTAssertEqual(capped.components(separatedBy: marker).count, 2)
+        XCTAssertTrue(capped.hasSuffix(lines[9_999]))
+    }
+
+    func testCapStartsTheTailOnALineBoundary() {
+        // 101-character lines: the head ends 5 characters into line 495 and the
+        // tail window opens 46 characters into line 4554.
         let lines = (0..<10_000).map { index -> String in
             let prefix = "line \(index) "
             return prefix + String(repeating: "x", count: 100 - prefix.count) + "\n"
         }
         let input = lines.joined()
-        XCTAssertEqual(input.count, 1_000_000)
+        XCTAssertEqual(input.count, 1_010_000)
         let capped = OutputPolicy.cap(input)
-        XCTAssertEqual(capped.hasPrefix(String(input.prefix(50_000))), true)
-        XCTAssertEqual(capped.components(separatedBy: marker).count, 2)
-        // The tail starts at a line boundary.
-        let markerRange = capped.range(of: marker)!
-        let tailStart = capped.index(markerRange.upperBound, offsetBy: 1)
-        XCTAssertTrue(capped[tailStart...].hasPrefix("line "))
-        // Last line intact.
-        XCTAssertTrue(capped.hasSuffix(lines[9_999]))
-        XCTAssertLessThanOrEqual(capped.count, 50_000 + 1 + marker.count + 1 + 550_000)
+        let head = String(input.prefix(50_000))
+        XCTAssertTrue(head.hasSuffix("line "))
+        // The partial line is completed for the head and dropped from the tail.
+        let tail = lines[4_555..<10_000].joined()
+        XCTAssertTrue(tail.hasPrefix("line 4555 "))
+        XCTAssertEqual(capped, head + "\n" + marker + "\n" + tail)
     }
 
     func testCapWithSmallLimits() {

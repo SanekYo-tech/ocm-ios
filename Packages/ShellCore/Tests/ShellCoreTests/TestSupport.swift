@@ -132,7 +132,8 @@ struct FakeFileSystem: ShellFileSystem {
     func children(_ url: URL) throws -> [URL] {
         let directory = PathResolver.normalize(url.path)
         let prefix = directory == "/" ? "/" : directory + "/"
-        let names = Array(nodes.keys) + Array(links.keys)
+        // A symlink is both a node (it has attributes) and a link (it has a target); list it once.
+        let names = Set(Array(nodes.keys) + Array(links.keys))
         return names
             .filter { name in
                 name != directory && name.hasPrefix(prefix) && !name.dropFirst(prefix.count).contains("/")

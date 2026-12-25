@@ -95,7 +95,15 @@ final class ScriptTokenizerTests: XCTestCase {
 
     func testDanglingOperatorIsDropped() throws {
         XCTAssertEqual(try tokenize("ls &&"), [.command(ShellCommand(text: "ls"))])
-        XCTAssertEqual(try tokenize("ls | wc\n"), [.command(ShellCommand(text: "ls | wc"))])
+        // A trailing newline adds a separator that separates nothing, and the
+        // surviving command keeps its pipe flag.
+        let tokens = try tokenize("ls | wc\n")
+        XCTAssertEqual(tokens.count, 1)
+        guard case .command(let command) = tokens[0] else {
+            return XCTFail("expected a command, got \(tokens)")
+        }
+        XCTAssertEqual(command.text, "ls | wc")
+        XCTAssertTrue(command.hasPipe)
     }
 
     // MARK: comments
@@ -172,8 +180,17 @@ final class ScriptTokenizerTests: XCTestCase {
     func testQuotedOrEscapedSubstitutionIsLiteral() throws {
         XCTAssertEqual(try texts("echo '$(ls)'"), ["echo '$(ls)'"])
         XCTAssertEqual(try texts("echo \\$(ls)"), ["echo \\$(ls)"])
-        XCTAssertEqual(try texts("echo \"\\$(ls)\""), ["echo \"\\$(ls)\""])
+        XCTAssertEqual(try texts("echo \"\\$(ls)\" && ls"), ["echo \"\\$(ls)\"", "ls"])
         XCTAssertEqual(try texts("echo '`ls`'"), ["echo '`ls`'"])
+        // A backslash also escapes a backtick inside double quotes.
+        XCTAssertEqual(try texts("echo \"\\`ls\\`\""), ["echo \"\\`ls\\`\""])
+    }
+
+    func testEscapedQuoteInsideDoubleQuotesIsLiteral() throws {
+        XCTAssertEqual(try texts("echo \"a\\\"b\" && ls"), ["echo \"a\\\"b\"", "ls"])
+        XCTAssertEqual(try texts("echo \"a\\\\\""), ["echo \"a\\\\\""])
+        // The escaped quote does not close the string.
+        assertSyntaxError("echo \"unterminated\\\"", .unterminatedQuote)
     }
 
     // MARK: heredocs
@@ -253,7 +270,8 @@ final class ScriptTokenizerTests: XCTestCase {
     }
 
     func testRedirectsSetFlagWithoutBecomingOperators() throws {
-        let scripts = ["cmd > f", "cmd >> f", "cmd 2>&1", "cmd &> f", "cmd < f", "cmd 2> /dev/null"]
+        let scripts = ["cmd > f", "cmd >> f", "cmd 2>&1", "cmd &> f", "cmd < f", "cmd 2> /dev/null",
+                       "cmd &>f", "cmd >&2"]
         for script in scripts {
             let tokens = try tokenize(script)
             XCTAssertEqual(tokens.count, 1, script)

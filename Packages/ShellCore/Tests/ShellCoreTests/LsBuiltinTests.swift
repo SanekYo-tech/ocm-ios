@@ -82,7 +82,9 @@ final class LsBuiltinTests: XCTestCase {
     }
 
     func testDotfilesAreHiddenByDefault() {
-        XCTAssertEqual(ls("").output, "-x\nescape\nf.txt\nlink\nsrc\nsub\n")
+        // Unicode scalar order: `-` (0x2D) sorts before the letters; `.hidden`
+        // is a dotfile and is hidden.
+        XCTAssertEqual(ls("").output, "-x\ndangling\nescape\nf.txt\nlink\nsrc\nsub\n")
         XCTAssertEqual(ls("").status, 0)
         XCTAssertTrue(ls("").stdoutOnly)
     }
@@ -112,7 +114,7 @@ final class LsBuiltinTests: XCTestCase {
 
     func testRecursive() {
         XCTAssertEqual(ls("-R").output,
-                       "-x\nescape\nf.txt\nlink\nsrc\nsub\n"
+                       "-x\ndangling\nescape\nf.txt\nlink\nsrc\nsub\n"
                        + "\nsrc:\na.ts\nx\n"
                        + "\nsrc/x:\ny\n"
                        + "\nsrc/x/y:\nz.ts\n"
@@ -122,7 +124,7 @@ final class LsBuiltinTests: XCTestCase {
     }
 
     func testReverse() {
-        XCTAssertEqual(ls("-r").output, "sub\nsrc\nlink\nf.txt\nescape\n-x\n")
+        XCTAssertEqual(ls("-r").output, "sub\nsrc\nlink\nf.txt\nescape\ndangling\n-x\n")
     }
 
     func testLongHumanSizes() {
@@ -182,8 +184,8 @@ final class LsBuiltinTests: XCTestCase {
     }
 
     func testClassifyAndDirectoryIndicator() {
-        XCTAssertEqual(ls("-F").output, "-x\nescape@\nf.txt\nlink@\nsrc/\nsub/\n")
-        XCTAssertEqual(ls("-p").output, "-x\nescape\nf.txt\nlink\nsrc/\nsub/\n")
+        XCTAssertEqual(ls("-F").output, "-x\ndangling@\nescape@\nf.txt\nlink@\nsrc/\nsub/\n")
+        XCTAssertEqual(ls("-p").output, "-x\ndangling\nescape\nf.txt\nlink\nsrc/\nsub/\n")
     }
 
     func testTwoDirectoryOperandsGetHeaders() {
@@ -203,7 +205,7 @@ final class LsBuiltinTests: XCTestCase {
     func testOperandsFromSubdirectory() {
         context.cwd = sandbox.sub
         XCTAssertEqual(ls("").output, "a.txt\ndeep\n")
-        XCTAssertEqual(ls("..").output, "-x\nescape\nf.txt\nlink\nsrc\nsub\n")
+        XCTAssertEqual(ls("..").output, "-x\ndangling\nescape\nf.txt\nlink\nsrc\nsub\n")
         XCTAssertEqual(ls("../f.txt").output, "../f.txt\n")
     }
 
@@ -215,13 +217,15 @@ final class LsBuiltinTests: XCTestCase {
     }
 
     func testIsSupported() {
+        // Only -a -A -l -1 -d -R -t -r -S -h -F -p and `--` are implemented;
+        // anything else makes the caller fall back to the real ls.
         let unsupported = [["ls", "-i"], ["ls", "-G"], ["ls", "-o"], ["ls", "-X"], ["ls", "-w"],
-                           ["ls", "--help"], ["ls", "-laX"], ["ls", "--colour"]]
+                           ["ls", "-x"], ["ls", "--help"], ["ls", "-laX"], ["ls", "--colour"]]
         for argv in unsupported {
             XCTAssertFalse(LsBuiltin.isSupported(argv), argv.joined(separator: " "))
         }
         let supported = [["ls"], ["ls", "-laRh"], ["ls", "-1"], ["ls", "-d"], ["ls", "-FpSttraAh"],
-                         ["ls", "--", "-x"], ["ls", "-x"], ["ls", "sub"]]
+                         ["ls", "--", "-x"], ["ls", "sub"], ["ls", "-"]]
         for argv in supported {
             XCTAssertTrue(LsBuiltin.isSupported(argv), argv.joined(separator: " "))
         }
@@ -270,11 +274,13 @@ final class LsBuiltinTests: XCTestCase {
     }
 
     func testLongHumanSizeSuffixes() {
+        // The size column is as wide as the widest human size (`2.9M`), so the
+        // shorter ones are right-aligned to four characters.
         let now = Date(timeIntervalSince1970: 6_000)
         let expected = [
             longLine("-rw-------", "2", "2.9M", 3_000, "big.txt", now: now),
             longLine("drwxr-xr-x", "3", "4.0K", 4_000, "dir", now: now),
-            longLine("lrwxr-xr-x", "1", " 1B", 2_000, "link -> dir", now: now),
+            longLine("lrwxr-xr-x", "1", "  1B", 2_000, "link -> dir", now: now),
             longLine("-rw-r--r--", "1", "2.0K", 5_000, "new.txt", now: now),
             longLine("-rw-r--r--", "1", " 10B", 1_000, "old.txt", now: now),
         ].joined(separator: "\n") + "\n"

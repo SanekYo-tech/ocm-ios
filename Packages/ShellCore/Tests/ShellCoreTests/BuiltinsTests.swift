@@ -184,8 +184,47 @@ final class BuiltinsTests: XCTestCase {
         XCTAssertEqual(run("echo", "-e '\\x41\\u0410'").output, "AА\n")
         XCTAssertEqual(run("echo", "-e 'q\\\\w'").output, "q\\w\n")
         XCTAssertEqual(run("echo", "-e '\\e\\a\\b\\f\\v\\r'").output, "\u{1B}\u{07}\u{08}\u{0C}\u{0B}\r\n")
-        XCTAssertEqual(run("echo", "-e '\\0121\\101'").output, "AA\n")
         XCTAssertEqual(run("echo", "-e 'unknown \\q'").output, "unknown \\q\n")
+    }
+
+    func testEchoOctalEscapes() {
+        // `\0nnn`: up to three octal digits after the zero, as in bash's and GNU's echo.
+        XCTAssertEqual(run("echo", "-e '\\077'").output, "?\n")
+        XCTAssertEqual(run("echo", "-e '\\0121'").output, "Q\n")
+        XCTAssertEqual(run("echo", "-e '\\0'").output, "\u{0}\n")
+        XCTAssertEqual(run("echo", "-e '\\07777'").output, "\u{FFFD}7\n")
+        // A bare `\nnn` (POSIX printf, GNU echo) is accepted too, with up to three digits in all.
+        XCTAssertEqual(run("echo", "-e '\\101'").output, "A\n")
+        XCTAssertEqual(run("echo", "-e '\\7'").output, "\u{07}\n")
+        XCTAssertEqual(run("echo", "-e '\\1234'").output, "S4\n")
+        XCTAssertEqual(run("echo", "-e '\\0121\\101'").output, "QA\n")
+        // Values wrap modulo 256, like an eight-bit character.
+        XCTAssertEqual(run("echo", "-e '\\0777'").output, "\u{FFFD}\n")
+        XCTAssertEqual(run("echo", "-e '\\0400'").output, "\u{0}\n")
+        // `8` and `9` are not octal digits.
+        XCTAssertEqual(run("echo", "-e '\\088 \\8 \\9'").output, "\u{0}88 \\8 \\9\n")
+    }
+
+    func testEchoHexAndUnicodeEscapes() {
+        // `\x` takes up to two hex digits.
+        XCTAssertEqual(run("echo", "-e '\\x41\\x4'").output, "A\u{04}\n")
+        XCTAssertEqual(run("echo", "-e '\\x4142'").output, "A42\n")
+        XCTAssertEqual(run("echo", "-e '\\xZZ'").output, "\\xZZ\n")
+        XCTAssertEqual(run("echo", "-e '\\x'").output, "\\x\n")
+        // Octal and hex escapes name bytes, so a UTF-8 sequence comes through as its character
+        // and a stray byte shows as the replacement character, as on a terminal.
+        XCTAssertEqual(run("echo", "-e '\\xe2\\x9c\\x93'").output, "✓\n")
+        XCTAssertEqual(run("echo", "-e '\\xc3\\xa9'").output, "é\n")
+        XCTAssertEqual(run("echo", "-e '\\xff'").output, "\u{FFFD}\n")
+        XCTAssertEqual(run("echo", "-e 'a\\xffb'").output, "a\u{FFFD}b\n")
+        // `\u` takes up to four hex digits.
+        XCTAssertEqual(run("echo", "-e '\\u0410'").output, "А\n")
+        XCTAssertEqual(run("echo", "-e '\\u041'").output, "A\n")
+        XCTAssertEqual(run("echo", "-e '\\u041041'").output, "А41\n")
+        XCTAssertEqual(run("echo", "-e '\\u0000A'").output, "\u{0}A\n")
+        XCTAssertEqual(run("echo", "-e '\\u'").output, "\\u\n")
+        // A lone surrogate is not a character.
+        XCTAssertEqual(run("echo", "-e '\\uD800'").output, "\u{FFFD}\n")
     }
 
     func testEchoDefaultDoesNotInterpret() {

@@ -312,10 +312,15 @@ private struct TokenScanner {
                     emit(.and)
                     index += 2
                 } else if index + 1 < scalars.count, scalars[index + 1] == ">" {
-                    // `&>` is a redirect, not a background operator.
+                    // `&>` is a redirect, not a background operator. Both
+                    // characters are kept as written.
                     hasRedirect = true
-                    append(c)
-                    append(scalars[index + 1])
+                    text.append(c)
+                    text.append(scalars[index + 1])
+                    index += 2
+                    started = true
+                    atWordStart = false
+                    lastWasEscaped = false
                 } else if let last = text.last, last == ">" || last == "<" {
                     // `>&` / `<&`: file-descriptor duplication.
                     append(c)
@@ -401,7 +406,8 @@ private struct TokenScanner {
 
     // MARK: Quoted text
 
-    /// Consumes one scalar while inside quotes. `c` is `scalars[index]`.
+    /// Consumes the scalar at `index` while inside quotes (two, when the
+    /// scalar is a backslash escape inside double quotes).
     private mutating func scanQuoted(_ active: Unicode.Scalar, _ c: Unicode.Scalar) throws {
         if active == "'" {
             // Nothing is special inside single quotes, not even a backslash.
@@ -411,9 +417,25 @@ private struct TokenScanner {
             index += 1
             return
         }
-        if c == "\\", index + 1 < scalars.count, scalars[index + 1] == "\n" {
-            // Trailing backslash inside double quotes joins the lines.
-            index += 2
+        // Inside double quotes a backslash escapes only `$`, `` ` ``, `"` and
+        // `\`, and joins lines before a newline. The escape is kept as written;
+        // the escaped character is never special.
+        if c == "\\" {
+            if index + 1 < scalars.count, scalars[index + 1] == "\n" {
+                // Trailing backslash inside double quotes joins the lines.
+                index += 2
+                lastWasEscaped = false
+                return
+            }
+            if index + 1 < scalars.count {
+                text.append(c)
+                text.append(scalars[index + 1])
+                index += 2
+                lastWasEscaped = true
+                return
+            }
+            text.append(c)
+            index += 1
             lastWasEscaped = false
             return
         }

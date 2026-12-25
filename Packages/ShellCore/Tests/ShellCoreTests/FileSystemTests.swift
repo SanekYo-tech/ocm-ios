@@ -66,10 +66,11 @@ final class FileSystemTests: XCTestCase {
     }
 
     func testChildrenExcludeDotEntries() throws {
+        // `children` is unordered, so compare sorted names; `-` (0x2D) sorts before `.` (0x2E).
         let names = try fs.children(sandbox.sub).map { $0.lastPathComponent }.sorted()
         XCTAssertEqual(names, ["a.txt", "deep"])
         let root = try fs.children(sandbox.root).map { $0.lastPathComponent }.sorted()
-        XCTAssertEqual(root, [".hidden", "-x", "dangling", "escape", "f.txt", "link", "src", "sub"])
+        XCTAssertEqual(root, ["-x", ".hidden", "dangling", "escape", "f.txt", "link", "src", "sub"])
     }
 
     func testChildrenOfMissingDirectoryThrows() {

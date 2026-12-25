@@ -264,14 +264,29 @@ public enum Builtins {
     }
 
     /// `echo -e` escapes: `\n \t \r \\ \a \b \f \v \e \0NNN \xHH \uHHHH`.
-    /// An unknown escape is left as written.
+    ///
+    /// Follows bash's `echo -e`: `\0` takes up to three octal digits after it
+    /// and a bare `\nnn` (POSIX printf) up to three in all; `\x` takes up to two
+    /// hex digits, `\u` up to four. Octal and hex escapes name eight-bit values,
+    /// so the bytes they produce are decoded as UTF-8 together, which is what a
+    /// terminal shows for them. An unknown escape is left as written.
     private static func interpretEscapes(_ text: String) -> String {
         let scalars = Array(text.unicodeScalars)
         var output = String.UnicodeScalarView()
+        /// Bytes produced by `\0nnn` and `\xHH`, decoded together.
+        var pendingBytes: [UInt8] = []
+
+        func flushBytes() {
+            guard !pendingBytes.isEmpty else { return }
+            output.append(contentsOf: String(decoding: pendingBytes, as: UTF8.self).unicodeScalars)
+            pendingBytes.removeAll(keepingCapacity: true)
+        }
+
         var i = 0
         while i < scalars.count {
             let c = scalars[i]
             guard c == "\\", i + 1 < scalars.count else {
+                flushBytes()
                 output.append(c)
                 i += 1
                 continue
@@ -279,83 +294,107 @@ public enum Builtins {
             let e = scalars[i + 1]
             switch e {
             case "n":
+                flushBytes()
                 output.append("\n")
                 i += 2
             case "t":
+                flushBytes()
                 output.append("\t")
                 i += 2
             case "r":
+                flushBytes()
                 output.append("\r")
                 i += 2
             case "\\":
+                flushBytes()
                 output.append("\\")
                 i += 2
             case "a":
+                flushBytes()
                 output.append("\u{07}")
                 i += 2
             case "b":
+                flushBytes()
                 output.append("\u{08}")
                 i += 2
             case "f":
+                flushBytes()
                 output.append("\u{0C}")
                 i += 2
             case "v":
+                flushBytes()
                 output.append("\u{0B}")
                 i += 2
             case "e":
+                flushBytes()
                 output.append("\u{1B}")
                 i += 2
-            case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9":
-                // `\NNN` / `\0NNN`: one to three octal digits.
+            case "0", "1", "2", "3", "4", "5", "6", "7":
+                // `\0nnn`: up to three octal digits after the `0`, as in bash's
+                // and GNU's echo. A bare `\nnn` (POSIX printf) is accepted too,
+                // with up to three digits in all. The value wraps modulo 256.
+                var value: UInt32 = digitValue(e, radix: 8) ?? 0
+                let next = numericDigits(scalars, from: i + 2, radix: 8,
+                                         maxLength: e == "0" ? 3 : 2, into: &value)
+                pendingBytes.append(UInt8(truncatingIfNeeded: value))
+                i = next
+            case "x", "u":
                 var value: UInt32 = 0
-                var digits = 0
-                var next = i + 1
-                while next < scalars.count, digits < 3, let digit = digitValue(scalars[next], radix: 8) {
-                    value = value * 8 + digit
-                    digits += 1
-                    next += 1
-                }
-                if let scalar = Unicode.Scalar(value) {
+                let next = numericDigits(scalars, from: i + 2, radix: 16,
+                                         maxLength: e == "x" ? 2 : 4, into: &value)
+                if next == i + 2 {
+                    // Not a hex digit in sight: not an escape.
+                    flushBytes()
+                    output.append(c)
+                    i += 1
+                } else if e == "x" {
+                    pendingBytes.append(UInt8(value))
+                    i = next
+                } else if let scalar = Unicode.Scalar(value) {
+                    flushBytes()
                     output.append(scalar)
                     i = next
                 } else {
-                    output.append(c)
-                    i += 1
-                }
-            case "x", "u":
-                if let escape = numericEscape(scalars, at: i, radix: 16, maxLength: e == "x" ? 2 : 4) {
-                    output.append(escape.scalar)
-                    i = escape.next
-                } else {
-                    output.append(c)
-                    i += 1
+                    // A lone surrogate such as `\uD800` is not a character.
+                    flushBytes()
+                    output.append("\u{FFFD}")
+                    i = next
                 }
             default:
+                flushBytes()
                 output.append(c)
                 i += 1
             }
         }
+        flushBytes()
         return String(output)
     }
 
-    /// `\xHH` and `\uHHHH`; the digits start right after the two-character marker.
-    private static func numericEscape(_ scalars: [Unicode.Scalar], at start: Int, radix: UInt32, maxLength: Int) -> (scalar: Unicode.Scalar, next: Int)? {
-        var value: UInt32 = 0
-        var digits = 0
-        var i = start + 2
-        while i < scalars.count, digits < maxLength, let digit = digitValue(scalars[i], radix: radix) {
+    /// Accumulates up to `maxLength` digits of `radix` starting at
+    /// `scalars[from]` into `value` and returns the index just past the digits.
+    private static func numericDigits(_ scalars: [Unicode.Scalar],
+                                      from start: Int,
+                                      radix: UInt32,
+                                      maxLength: Int,
+                                      into value: inout UInt32) -> Int {
+        var position = start
+        var count = 0
+        while position < scalars.count, count < maxLength,
+              let digit = digitValue(scalars[position], radix: radix) {
             value = value * radix + digit
-            digits += 1
-            i += 1
+            count += 1
+            position += 1
         }
-        guard digits > 0, let scalar = Unicode.Scalar(value) else { return nil }
-        return (scalar, i)
+        return position
     }
 
+    /// Value of an octal (radix 8) or hexadecimal (radix 16) digit; `nil` for
+    /// anything else, so `8` and `9` are not octal digits.
     private static func digitValue(_ scalar: Unicode.Scalar, radix: UInt32) -> UInt32? {
         let value = scalar.value
         if value >= 0x30, value <= 0x39 {
-            return value - 0x30
+            let digit = value - 0x30
+            return digit < radix ? digit : nil
         }
         guard radix == 16 else { return nil }
         if value >= 0x61, value <= 0x66 {

@@ -28,7 +28,10 @@ final class GlobTests: XCTestCase {
         XCTAssertTrue(Glob.matches("abc", pattern: "a*c"))
         XCTAssertFalse(Glob.matches("abc", pattern: "b*"))
         XCTAssertFalse(Glob.matches("abc", pattern: "a*d"))
-        XCTAssertFalse(Glob.matches("ab", pattern: "a*b*"))
+        // Both stars may match the empty string.
+        XCTAssertTrue(Glob.matches("ab", pattern: "a*b*"))
+        XCTAssertFalse(Glob.matches("ac", pattern: "a*b*"))
+        XCTAssertFalse(Glob.matches("ba", pattern: "a*b*"))
     }
 
     func testQuestionMark() {
