@@ -4,11 +4,11 @@
 
 ## Возможности
 
-- **Нативный интерфейс** — SwiftUI + Liquid Glass на iOS 26, material-fallback на iOS 17–25. Чаты, сессии, модели, файлы, редактор, терминал и настройки.
+- **Нативный интерфейс** — SwiftUI + Liquid Glass на iOS 26, material-fallback на iOS 17–18. Чаты, сессии, модели, файлы, редактор, терминал и настройки.
 - **Рабочая папка** — `Файлы → На iPhone → OpenCode`. Туда кладутся проекты; агент читает и меняет файлы на устройстве.
 - **AI-агент** — потоковые ответы, размышления, tool-cards, diff, todo, история сессий.
 - **Unix-терминал** — `ls`, `cat`, `grep`, `sed`, `awk`, `find`, `sort`, `uniq`, `wc`, `diff`, `cp`, `mv`, `rm`, `mkdir`, `tar`, `gzip` и другие команды через [ios_system](https://github.com/holzschu/ios_system).
-- **Git** — libgit2: `init`, `status`, `add`, `reset`, `commit -m`, `log`, `diff`, `branch`, `checkout`, `rev-parse`, `remote`, `config`, `clone`.
+- **Git** — libgit2: `init`, `status`, `add`, `reset`, `commit` (`-m`, `-a`, `--amend`), `log`, `diff`, `branch`, `checkout`/`switch`, `rev-parse`, `remote`, `config` (в том числе `--global`), `clone` (только публичные HTTPS-репозитории). Неподдерживаемые флаги возвращают ошибку, а не игнорируются.
 - **Python 3.13 (beta)** — `python3 script.py`, `python3 -c "..."`. Рантайм загружается динамически: если он несовместим с устройством, приложение показывает ошибку вместо падения. Есть стандартная библиотека, `ssl`, `sqlite3` и бинарные модули; без pip.
 - **OpenCode Zen** — вход в аккаунт OpenCode по device-flow (Google/GitHub в Safari) или личный API-ключ. С ключом доступны платные модели и модели Go; бесплатные модели Console разрешает только официальному OpenCode.
 - **`config.json`** — редактируется в «Файлах» или в Настройках: `model`, `agents`, `permissions`, `instructions`, `providers` и остальная структура OpenCode.
@@ -21,9 +21,9 @@ IPA **без подписи**. Подпиши своим Apple ID через **S
 
 1. Включи Developer Mode и доверь профиль разработчика.
 2. Бесплатный Apple ID: приложение живёт 7 дней, затем переподписать.
-3. TrollStore — только iOS 14.0–17.0.
+3. TrollStore — только iOS 17.0 (приложение требует iOS 17+, поэтому iOS 14–16 не подойдут).
 
-Требования: **iOS 17+**, arm64. Liquid Glass — на iOS 26; на iOS 17–25 используется material-fallback.
+Требования: **iOS 17+**, arm64. Liquid Glass — на iOS 26; на iOS 17–18 используется material-fallback.
 
 ## OpenCode Zen и лимиты
 
@@ -52,28 +52,37 @@ IPA **без подписи**. Подпиши своим Apple ID через **S
 ## Ограничения
 
 - Нет Node.js/npm и компиляторов.
-- Python beta: нет pip, ssl, sqlite3 и нативных пакетов.
-- Git: нет `pull`/`push`; `clone` работает через HTTPS.
+- Python beta: нет pip и нативных пакетов. `ssl` и `sqlite3` есть; для HTTPS-запросов из Python используются системные корневые сертификаты.
+- Git: нет `pull`/`push`/`fetch`/`merge`/`stash`/`rebase`; `clone` — только публичные репозитории по HTTPS (авторизация, SSH и `--depth` не поддерживаются).
 - iOS не разрешает фоновый сервер и произвольные бинарники.
 
 ## Сборка
 
-GitHub Actions, macOS-раннер, Xcode 26, [XcodeGen](https://github.com/yonaskolb/XcodeGen):
+GitHub Actions, macOS-раннер, Xcode 26, [XcodeGen](https://github.com/yonaskolb/XcodeGen). Полный процесс описан в `.github/workflows/ios.yml`. Локально на Mac:
 
-```bash
-xcodegen generate
-xcodebuild archive -project OpenCodeMobile.xcodeproj -scheme OpenCodeMobile \
-  -configuration Release -destination 'generic/platform=iOS' \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
-```
+1. `scripts/build_boringssl_ios.sh` — собирает BoringSSL (фиксированный коммит) и создаёт `Vendor/BoringSSL.xcframework` и `Vendor/BoringSSL/include`. Нужны `cmake`, `ninja`, `git`.
+2. `xcodegen generate` — создаёт `OpenCodeMobile.xcodeproj`.
+3. Архив без подписи:
 
-`Payload/OpenCodeMobile.app` упаковывается в `.ipa`. Workflow: `.github/workflows/ios.yml`.
+   ```bash
+   xcodebuild archive -project OpenCodeMobile.xcodeproj -scheme OpenCodeMobile \
+     -configuration Release -destination 'generic/platform=iOS' \
+     ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+   ```
+
+4. Перенести `python/lib/python3.13/lib-dynload/*.so` в `Frameworks/Python.framework/lib-dynload/` и подписать каждый файл ad-hoc (`codesign -s -`), иначе на устройстве не загрузятся `ssl`, `sqlite3`, `zlib` и другие бинарные модули.
+5. Упаковать `Payload/OpenCodeMobile.app` в `.ipa`: `ditto -c -k --keepParent Payload app.ipa`.
+
+Релиз публикуется только при push в `main`; сборки веток и pull request — тестовые. Логика шелла покрыта тестами: `swift test` в `Packages/ShellCore` (CI-джоб «ShellCore tests» на Linux).
 
 ## Лицензии
+
+Полные тексты уведомлений — в `THIRD_PARTY.md` (файл входит в сборку приложения).
 
 - Код приложения — MIT (`LICENSE`).
 - [ios_system](https://github.com/holzschu/ios_system) и command frameworks — BSD-3-Clause, © Nicolas Holzschuch.
 - libgit2 — GPL-2.0 с linking exception.
-- OpenSSL — Apache 2.0 / OpenSSL License; libssh2 — BSD-3-Clause.
+- BoringSSL — Apache 2.0 (Google).
+- OpenSSL — OpenSSL License; libssh2 — BSD-3-Clause.
 - CPython — Python Software Foundation License 2.
 - OpenCode — MIT, © Anomaly / opencode contributors. Проект не связан с командой OpenCode.

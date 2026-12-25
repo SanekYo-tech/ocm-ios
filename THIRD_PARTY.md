@@ -65,11 +65,30 @@ from [Python-Apple-support](https://github.com/beeware/Python-Apple-support)
 Python is licensed under the Python Software Foundation License Version 2.
 Source: https://docs.python.org/3/license.html
 
+The runtime also bundles expat (MIT), libffi (MIT), mimalloc (MIT) and
+zlib (zlib License). The `_ssl` and `_hashlib` extension modules embed
+their own static copies of OpenSSL 3.x (Apache License 2.0).
+
+## BoringSSL
+
+Statically linked into the app with the symbol prefix `OCMBoring`. Built
+by `scripts/build_boringssl_ios.sh` from
+[boringssl.googlesource.com/boringssl](https://boringssl.googlesource.com/boringssl)
+at commit `629a0ef2e705964bde48ff804ea286a1fd677169`.
+
+Copyright (c) Google Inc.
+Licensed under the Apache License, Version 2.0.
+Source: https://github.com/google/boringssl/blob/main/LICENSE
+(The Go-licensed TLS test code is not part of libcrypto/libssl.)
+
 ## OpenSSL / libssh2
 
 Prebuilt XCFrameworks from
 [holzschu/openssl-apple](https://github.com/holzschu/openssl-apple) and
 [holzschu/libssh2-apple](https://github.com/holzschu/libssh2-apple).
 
-- OpenSSL — Apache License 2.0 (OpenSSL 3) / OpenSSL License (1.1).
-- libssh2 — BSD 3-Clause.
+- OpenSSL 1.1.1w — OpenSSL License and original SSLeay license.
+  OpenSSL 1.1.1 is end-of-life upstream.
+  *This product includes software developed by the OpenSSL Project for use in the OpenSSL Toolkit (http://www.openssl.org/).*
+  *This product includes cryptographic software written by Eric Young (eay@cryptsoft.com).*
+- libssh2 1.11.0 — BSD 3-Clause.
