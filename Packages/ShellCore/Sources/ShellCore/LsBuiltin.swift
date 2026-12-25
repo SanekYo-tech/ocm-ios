@@ -228,7 +228,7 @@ public enum LsBuiltin {
                 }
             }
         }
-        return .ok(options, operands)
+        return .ok(options, operands: operands)
     }
 
     private static func containsGlob(_ operand: String) -> Bool {
