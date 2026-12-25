@@ -52,9 +52,10 @@ private final class BoringRequest: NSObject {
         var status: Int = 0
         var responseHeaders: NSDictionary?
         var error: NSError?
-        let data = BoringHTTPPost(host, path: path, headers: headers, body: body,
-                                  cancellation: cancellation, onChunk: onChunk,
-                                  status: &status, responseHeaders: &responseHeaders, error: &error)
+        // C functions are imported into Swift without argument labels.
+        let data = BoringHTTPPost(host, path, headers, body,
+                                  cancellation, onChunk,
+                                  &status, &responseHeaders, &error)
         if let error {
             continuation.resume(throwing: error)
             return
@@ -85,7 +86,7 @@ enum BoringTransport {
                      body: Data,
                      onChunk: ((Data) -> Void)? = nil) async throws -> BoringHTTPResult {
         let cancellation = BoringHTTPCancellation()
-        let cancelBox = SendableBox(cancellation)
+        let cancelBox = SendableBox(value: cancellation)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<BoringHTTPResult, Error>) in
                 BoringRequest(host: host, path: path, headers: headers, body: body,

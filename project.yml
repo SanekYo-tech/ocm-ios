@@ -45,6 +45,7 @@ targets:
       - path: Resources/extraCommandsDictionary.plist
       - path: Resources/default-config.json
       - path: Resources/free-agent.json
+      - path: Resources/cacert.pem
       - path: THIRD_PARTY.md
     dependencies:
       - package: ShellCore

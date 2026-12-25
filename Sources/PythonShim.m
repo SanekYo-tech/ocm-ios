@@ -1,6 +1,5 @@
 #import "PythonShim.h"
 #import <Foundation/Foundation.h>
-#import <Security/Security.h>
 #include <dlfcn.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -787,23 +786,12 @@ static NSString *loadPython(void) {
     return nil;
 }
 
-// Exports the system trust store as a PEM bundle for OpenSSL. The bundled _ssl module is built
-// with OPENSSLDIR=/etc/ssl, which does not exist on iOS, so every HTTPS request from Python would
-// otherwise fail with CERTIFICATE_VERIFY_FAILED. Returns nil when nothing could be exported.
-static NSString *writeSystemTrustBundle(void) {
-    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"ocm-cacert.pem"];
-    CFArrayRef anchors = NULL;
-    if (SecTrustCopyAnchorCertificates(&anchors) != errSecSuccess) return nil;
-    NSMutableString *pem = [NSMutableString string];
-    for (id c in (__bridge NSArray *)anchors) {
-        NSData *der = CFBridgingRelease(SecCertificateCopyData((__bridge SecCertificateRef)c));
-        if (der.length == 0) continue;
-        [pem appendString:@"-----BEGIN CERTIFICATE-----\n"];
-        [pem appendString:[der base64EncodedStringWithOptions:NSDataBase64Encoding64CharacterLineLength | NSDataBase64EncodingEndLineWithLineFeed]];
-        [pem appendString:@"\n-----END CERTIFICATE-----\n"];
-    }
-    CFRelease(anchors);
-    return [pem writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil] ? path : nil;
+// Path of the bundled Mozilla CA bundle (Resources/cacert.pem). The bundled _ssl module is built
+// with OPENSSLDIR=/etc/ssl, which does not exist on iOS, and iOS has no public API that lists the
+// system roots, so without this file every HTTPS request from Python would fail with
+// CERTIFICATE_VERIFY_FAILED. Returns nil when the resource is missing from the bundle.
+static NSString *bundledTrustBundle(void) {
+    return [NSBundle.mainBundle pathForResource:@"cacert" ofType:@"pem"];
 }
 
 // Runs once, on the interpreter thread. On success the calling thread holds the GIL and gReady is
@@ -844,7 +832,7 @@ static NSString *initializePython(void) {
     }
 
     // Must happen before any script imports ssl: _ssl reads SSL_CERT_FILE when a context is created.
-    NSString *pem = writeSystemTrustBundle();
+    NSString *pem = bundledTrustBundle();
     if (pem) setenv("SSL_CERT_FILE", pem.fileSystemRepresentation, 1);
 
     // Kept for the lifetime of the process; the helper passes it to PyThreadState_SetAsyncExc().

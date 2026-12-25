@@ -69,6 +69,15 @@ The runtime also bundles expat (MIT), libffi (MIT), mimalloc (MIT) and
 zlib (zlib License). The `_ssl` and `_hashlib` extension modules embed
 their own static copies of OpenSSL 3.x (Apache License 2.0).
 
+## Mozilla CA bundle
+
+`Resources/cacert.pem` is the Mozilla root certificate bundle published by the
+curl project (https://curl.se/ca/cacert.pem), extracted from the Mozilla
+Network Security Services store. It gives Python's `ssl` module its trust
+anchors on iOS, where the system roots cannot be enumerated.
+
+License: Mozilla Public License 2.0 (https://www.mozilla.org/MPL/2.0/).
+
 ## BoringSSL
 
 Statically linked into the app with the symbol prefix `OCMBoring`. Built

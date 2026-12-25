@@ -1527,7 +1527,8 @@ final class AgentEngine {
     /// Decodes with the declared charset; Russian sites are often windows-1251.
     private static func decode(_ data: Data, charset: String) -> String {
         let encoding = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
-        if encoding != CFStringBuiltInEncodings.invalidID.rawValue,
+        // CFStringEncodingInvalidID (0xFFFFFFFF): the IANA name was not recognised.
+        if encoding != CFStringEncoding(UInt32.max),
            let text = String(data: data, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(encoding))) {
             return text
         }
