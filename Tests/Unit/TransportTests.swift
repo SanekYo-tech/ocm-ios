@@ -42,14 +42,23 @@ final class TransportTests: XCTestCase {
 
     func testTrustedHostPassesCertificateVerification() async throws {
         try NetworkGate.require()
-        let response = try await post("opencode.ai", bound: 60)
-        if let error = response.error {
+        // `POST /` is refused with 405 and no body at all: the transport must take that for
+        // the complete response it is, not for one that was cut off.
+        let root = try await post("opencode.ai", bound: 60)
+        if let error = root.error {
             XCTFail("request failed: \(error.localizedDescription)")
             XCTAssertNotEqual(error.code, BoringHTTPErrorCode.certificate.rawValue,
                               "certificate verification rejected a valid host: \(error.localizedDescription)")
         } else {
-            XCTAssertTrue((100...599).contains(response.status), "unexpected status \(response.status)")
-            XCTAssertNotNil(response.headers?["content-type"], "the response head was not parsed")
+            XCTAssertTrue((100...599).contains(root.status), "unexpected status \(root.status)")
+        }
+        // An API route answers with JSON: the response head must come through parsed.
+        let api = try await post("opencode.ai", path: "/zen/v1/chat/completions", bound: 60)
+        if let error = api.error {
+            XCTFail("request failed: \(error.localizedDescription)")
+        } else {
+            XCTAssertTrue((100...599).contains(api.status), "unexpected status \(api.status)")
+            XCTAssertNotNil(api.headers?["content-type"], "the response head was not parsed")
         }
     }
 

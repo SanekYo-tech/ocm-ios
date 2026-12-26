@@ -304,6 +304,8 @@ typedef enum {
         _contentLength = contentLength;
         _readingChunkHeader = YES;
         _lineBuffer = [NSMutableData data];
+        // `Content-Length: 0` is a whole body: nothing will ever be fed, so it is done now.
+        if (framing == BoringBodyContentLength && contentLength == 0) _complete = YES;
     }
     return self;
 }
@@ -638,8 +640,11 @@ NSData * _Nullable BoringHTTPPost(NSString *host,
                 failure = readFailure ?: BoringError(BoringHTTPErrorCodeMalformed, @"Некорректный ответ сервера", @"пустой ответ");
             } else if (!decoder.complete && decoder.framing != BoringBodyUntilClose) {
                 // Content-Length not reached or the chunked stream was cut off.
+                NSString *cut = [NSString stringWithFormat:@"HTTP %d: получено %lu байт, а соединение закрылось",
+                                 code, (unsigned long)decoder.received];
                 NSString *reason = readFailure.userInfo[BoringHTTPReasonKey];
-                failure = BoringError(BoringHTTPErrorCodeIncomplete, @"Неполный ответ сервера", reason);
+                failure = BoringError(BoringHTTPErrorCodeIncomplete, @"Неполный ответ сервера",
+                                      reason ? [cut stringByAppendingFormat:@" (%@)", reason] : cut);
             } else {
                 result = [NSData dataWithData:decoded];
             }
