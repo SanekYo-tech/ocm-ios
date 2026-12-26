@@ -109,6 +109,10 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "app.opencodemob.ios.tests"
         GENERATE_INFOPLIST_FILE: "YES"
+        # The project-level bridging header would compile every Objective-C shim into this
+        # target a second time, with its own static state and console thread. The tests call
+        # the app's copies instead, which `@testable import OpenCodeMobile` exposes.
+        SWIFT_OBJC_BRIDGING_HEADER: ""
 
 schemes:
   OpenCodeMobile:

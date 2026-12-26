@@ -35,7 +35,7 @@ final class TransportTests: XCTestCase {
 
         let error = try XCTUnwrap(response.error, "an unknown host must produce an error")
         XCTAssertEqual(error.domain, BoringHTTPErrorDomain, error.localizedDescription)
-        XCTAssertEqual(error.code, BoringHTTPErrorCode.dns.rawValue, error.localizedDescription)
+        XCTAssertEqual(error.code, BoringHTTPErrorCode.DNS.rawValue, error.localizedDescription)
         XCTAssertTrue(error.localizedDescription.contains("Не удалось определить адрес сервера"),
                       error.localizedDescription)
     }
@@ -64,7 +64,7 @@ final class TransportTests: XCTestCase {
         case .certificate:
             XCTAssertTrue(error.localizedDescription.contains("Не удалось проверить сертификат сервера"),
                           error.localizedDescription)
-        case .dns, .connect, .timeout:
+        case .DNS, .connect, .timeout:
             throw XCTSkip("badssl.com is unreachable from here: \(error.localizedDescription)")
         default:
             XCTFail("expected a certificate error, got \(error.localizedDescription)")
