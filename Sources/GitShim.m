@@ -1,6 +1,7 @@
 #import "GitShim.h"
 #import "AppLogShim.h"
 #import <git2.h>
+#import <Security/Security.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -283,6 +284,856 @@ static void printCommitPatch(git_repository *repo, git_commit *commit, NSMutable
     if (oldTree) git_tree_free(oldTree);
     if (parent) git_commit_free(parent);
     git_tree_free(newTree);
+}
+
+// MARK: - network (fetch / pull / push)
+
+// The git token that Settings stores through `ServerConfig.gitToken` (Swift). That class is not
+// visible to Objective-C, so the item is read here with the service and account of `Keychain`
+// in ServerConfig.swift — keep the two in sync.
+static NSString *const kTokenKeychainService = @"app.opencodemob.ios";
+static NSString *const kTokenKeychainAccount = @"ocm.git.token";
+
+// Username sent with the token. GitHub documents `x-access-token` for installation tokens and
+// accepts it for personal ones; GitLab and Gitea ignore the username when the password is a
+// token (there the token itself would do as the username too). One value for all three.
+static NSString *const kTokenUsername = @"x-access-token";
+
+// The stored token, trimmed; nil when there is none. It is never printed or logged.
+static NSString *storedToken(void) {
+    NSDictionary *query = @{
+        (__bridge NSString *)kSecClass: (__bridge NSString *)kSecClassGenericPassword,
+        (__bridge NSString *)kSecAttrService: kTokenKeychainService,
+        (__bridge NSString *)kSecAttrAccount: kTokenKeychainAccount,
+        (__bridge NSString *)kSecReturnData: @YES,
+        (__bridge NSString *)kSecMatchLimit: (__bridge NSString *)kSecMatchLimitOne,
+    };
+    CFTypeRef item = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &item) != errSecSuccess || !item) return nil;
+    NSString *token = [[NSString alloc] initWithData:CFBridgingRelease(item) encoding:NSUTF8StringEncoding];
+    token = [token stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return token.length ? token : nil;
+}
+
+// Everything the network callbacks of one fetch / pull / push need. libgit2 hands a single
+// `payload` pointer to every callback, so they all receive this object; it dies with the command.
+@interface OCMGitTransferContext : NSObject
+@property (nonatomic, strong) NSMutableString *out;
+// The Keychain token for this command. Never logged.
+@property (nonatomic, copy) NSString *token;
+// How many times the server asked for credentials: a second ask means the token was rejected.
+@property (nonatomic) NSUInteger credentialCalls;
+// What a fetch changed, printed after "From <url>" once the fetch is over.
+@property (nonatomic, strong) NSMutableString *refLines;
+// Outcome of a push: how many refs the remote took, and why it refused the others.
+@property (nonatomic) NSUInteger pushedRefs;
+@property (nonatomic) NSUInteger rejectedRefs;
+@property (nonatomic, copy) NSString *rejectReason;
+// Checkout notifications of a pull: uncommitted files the merge would overwrite.
+@property (nonatomic, strong) NSMutableArray<NSString *> *conflicts;
+@property (nonatomic) BOOL cancelOnConflict;
+@end
+
+@implementation OCMGitTransferContext
+- (instancetype)init {
+    if ((self = [super init])) {
+        _out = [NSMutableString string];
+        _refLines = [NSMutableString string];
+        _conflicts = [NSMutableArray array];
+    }
+    return self;
+}
+@end
+
+// Sideband text from the server goes through the clone reporter ("… done." lines only).
+static int transferSideband(const char *str, int len, void *payload) {
+    OCMGitTransferContext *transfer = (__bridge OCMGitTransferContext *)payload;
+    return cloneProgress(str, len, (__bridge void *)(transfer.out));
+}
+
+// Called many times during a transfer; the totals are read afterwards, so only a cancel matters.
+static int transferProgress(const git_indexer_progress *stats, void *payload) {
+    (void)stats;
+    (void)payload;
+    return gCancel ? GIT_EUSER : 0;
+}
+
+static int pushTransferProgress(unsigned int current, unsigned int total, size_t bytes, void *payload) {
+    (void)current;
+    (void)total;
+    (void)bytes;
+    (void)payload;
+    return gCancel ? GIT_EUSER : 0;
+}
+
+static int pushNegotiation(const git_push_update **updates, size_t len, void *payload) {
+    (void)updates;
+    (void)len;
+    (void)payload;
+    return gCancel ? GIT_EUSER : 0;
+}
+
+// git2/credential.h: GIT_EXTERN(int) git_credential_userpass_plaintext_new(git_credential **out, const char *username, const char *password);
+// and typedef int GIT_CALLBACK(git_credential_acquire_cb)(git_credential **out, const char *url, const char *username_from_url, unsigned int allowed_types, void *payload);
+// libgit2 calls this for every authentication challenge. The token is handed out once: a second
+// challenge means the server rejected it, and answering again would loop.
+static int acquireCredential(git_credential **out, const char *url, const char *username_from_url,
+                             unsigned int allowed_types, void *payload) {
+    (void)url;
+    (void)username_from_url;
+    OCMGitTransferContext *transfer = (__bridge OCMGitTransferContext *)payload;
+    *out = NULL;
+    // GIT_CREDENTIAL_USERPASS_PLAINTEXT is the 1.1.0 name (GIT_CRED_* does not exist in these headers).
+    if (!(allowed_types & GIT_CREDENTIAL_USERPASS_PLAINTEXT)) return GIT_PASSTHROUGH;
+    if (transfer.token.length == 0) return GIT_PASSTHROUGH;
+    if (transfer.credentialCalls++ > 0) return GIT_EAUTH;
+    return git_credential_userpass_plaintext_new(out, kTokenUsername.UTF8String, transfer.token.UTF8String);
+}
+
+// "refs/remotes/origin/main" -> "origin/main", "refs/heads/main" and "refs/tags/v1" -> "main", "v1".
+static NSString *shortRefName(NSString *refname) {
+    for (NSString *prefix in @[@"refs/heads/", @"refs/remotes/", @"refs/tags/"]) {
+        if ([refname hasPrefix:prefix]) return [refname substringFromIndex:prefix.length];
+    }
+    return refname;
+}
+
+// The same ref as the remote names it: "refs/remotes/origin/main" -> "main".
+static NSString *remoteSideName(NSString *refname) {
+    NSString *shortName = shortRefName(refname);
+    NSRange slash = [shortName rangeOfString:@"/"];
+    if ([refname hasPrefix:@"refs/remotes/"] && slash.location != NSNotFound) {
+        return [shortName substringFromIndex:NSMaxRange(slash)];
+    }
+    return shortName;
+}
+
+// git pads the columns of its fetch report; this pads one field to a fixed width.
+static NSString *padded(NSString *name, NSUInteger width) {
+    return name.length >= width ? name : [name stringByPaddingToLength:width withString:@" " startingAtIndex:0];
+}
+
+// "512 B", "3.4 KiB", "1.20 MiB" the way git prints sizes.
+static NSString *byteSize(size_t bytes) {
+    if (bytes < 1024) return [NSString stringWithFormat:@"%lu B", (unsigned long)bytes];
+    double value = (double)bytes / 1024.0;
+    if (value < 1024.0) return [NSString stringWithFormat:@"%.1f KiB", value];
+    value /= 1024.0;
+    if (value < 1024.0) return [NSString stringWithFormat:@"%.2f MiB", value];
+    return [NSString stringWithFormat:@"%.2f GiB", value / 1024.0];
+}
+
+// git2/remote.h: int GIT_CALLBACK(update_tips)(const char *refname, const git_oid *a, const git_oid *b, void *data);
+// What a fetch changed, in git's format (" * [new branch]      main -> origin/main"). Collected
+// first and printed by fetchFromRemote once it knows anything moved at all.
+static int fetchUpdateTips(const char *refname, const git_oid *oldOid, const git_oid *newOid, void *payload) {
+    if (gCancel) return GIT_EUSER;
+    OCMGitTransferContext *transfer = (__bridge OCMGitTransferContext *)payload;
+    if (!refname) return 0;
+    NSString *name = [NSString stringWithUTF8String:refname];
+    NSString *shortName = shortRefName(name);
+    NSString *remoteName = padded(remoteSideName(name), 11);
+    BOOL deleted = (newOid == NULL || git_oid_is_zero(newOid));
+    BOOL created = !deleted && (oldOid == NULL || git_oid_is_zero(oldOid));
+    if (deleted) {
+        [transfer.refLines appendFormat:@"%@%@ -> %@\n", padded(@" - [deleted]", 21), padded(@"(none)", 11), shortName];
+    } else if (created) {
+        NSString *kind = [name hasPrefix:@"refs/tags/"] ? @"tag" : @"branch";
+        [transfer.refLines appendFormat:@"%@%@ -> %@\n", padded([NSString stringWithFormat:@" * [new %@]", kind], 21), remoteName, shortName];
+    } else {
+        [transfer.refLines appendFormat:@"   %@..%@  %@ -> %@\n", shortOID(oldOid), shortOID(newOid), remoteName, shortName];
+    }
+    return 0;
+}
+
+// git2/remote.h: typedef int GIT_CALLBACK(git_push_update_reference_cb)(const char *refname, const char *status, void *data);
+// Outcome of one pushed ref: `status` carries the server's reason when it refused the update.
+static int pushUpdateReference(const char *refname, const char *status, void *payload) {
+    (void)refname;
+    OCMGitTransferContext *transfer = (__bridge OCMGitTransferContext *)payload;
+    if (status) {
+        transfer.rejectedRefs++;
+        transfer.rejectReason = [NSString stringWithUTF8String:status];
+    } else {
+        transfer.pushedRefs++;
+    }
+    return 0;
+}
+
+// git2/checkout.h: typedef int GIT_CALLBACK(git_checkout_notify_cb)(git_checkout_notify_t why, const char *path, const git_diff_file *baseline, const git_diff_file *target, const git_diff_file *workdir, void *payload);
+// Notifications of a pull's checkout: conflicts are uncommitted changes the merge would
+// overwrite. The dry run only collects them; the real checkout cancels on the first one.
+static int mergeConflict(git_checkout_notify_t why, const char *path, const git_diff_file *baseline,
+                         const git_diff_file *target, const git_diff_file *workdir, void *payload) {
+    (void)baseline;
+    (void)target;
+    (void)workdir;
+    if (why != GIT_CHECKOUT_NOTIFY_CONFLICT) return 0;
+    OCMGitTransferContext *transfer = (__bridge OCMGitTransferContext *)payload;
+    [transfer.conflicts addObject:[NSString stringWithUTF8String:path ?: ""]];
+    return transfer.cancelOnConflict ? GIT_EUSER : 0;
+}
+
+// True when a libgit2 error means the remote refused our identity.
+static BOOL authFailure(int rc, NSString *message) {
+    if (rc == GIT_EAUTH) return YES;
+    NSString *lower = message.lowercaseString;
+    return [lower containsString:@"401"] || [lower containsString:@"403"] ||
+           [lower containsString:@"auth"] || [lower containsString:@"credential"] ||
+           [lower containsString:@"permission denied"];
+}
+
+// Explains a failed transfer in libgit2's or git's words. `verb` names the command for the
+// token hints; `url` is already masked.
+static void transferFailed(NSString *verb, int rc, OCMGitTransferContext *transfer, NSString *url) {
+    NSMutableString *out = transfer.out;
+    if (gCancel || rc == GIT_EUSER) {
+        errorLine(out, [NSString stringWithFormat:@"%@ cancelled", verb]);
+        return;
+    }
+    if (transfer.credentialCalls > 1) {
+        // The callback stopped after one answer, so a second challenge is the server's verdict.
+        fail(out, [NSString stringWithFormat:@"Authentication failed for '%@'", url]);
+        [out appendString:@"hint: the token stored in Настройки → Git was rejected; check that it is valid and may access this repository\n"];
+        return;
+    }
+    NSString *message = lastGitError();
+    BOOL auth = authFailure(rc, message);
+    if (auth && transfer.token.length == 0) {
+        fail(out, [NSString stringWithFormat:@"%@ needs a token: add one in Настройки → Git", verb]);
+        return;
+    }
+    fail(out, message);
+    if (auth) {
+        [out appendString:@"hint: the token stored in Настройки → Git did not grant access; for GitHub it needs the classic `repo` scope or fine-grained Contents read and write\n"];
+    } else if ([message.lowercaseString containsString:@"ssh"] || [message.lowercaseString containsString:@"url protocol"]) {
+        [out appendString:@"hint: SSH remotes are not supported on iOS; use an HTTPS URL\n"];
+    }
+}
+
+// The callback table every network command shares: progress into `transfer.out`, the token for
+// authentication, and cancellation through gCancel.
+static void setupCallbacks(git_remote_callbacks *callbacks, OCMGitTransferContext *transfer) {
+    callbacks->sideband_progress = transferSideband;
+    callbacks->credentials = acquireCredential;
+    callbacks->transfer_progress = transferProgress;
+    callbacks->update_tips = fetchUpdateTips;
+    callbacks->push_transfer_progress = pushTransferProgress;
+    callbacks->push_update_reference = pushUpdateReference;
+    callbacks->push_negotiation = pushNegotiation;
+    callbacks->payload = (__bridge void *)transfer;
+}
+
+// A configured remote by name, or NULL with git's complaint already printed.
+// git2/remote.h: GIT_EXTERN(int) git_remote_lookup(git_remote **out, git_repository *repo, const char *name);
+static git_remote *lookupRemote(git_repository *repo, NSString *name, NSMutableString *out) {
+    git_remote *remote = NULL;
+    if (git_remote_lookup(&remote, repo, name.UTF8String) == 0 && remote) return remote;
+    fail(out, [NSString stringWithFormat:@"'%@' does not appear to be a git repository", name]);
+    git_strarray names;
+    memset(&names, 0, sizeof(names));
+    if (git_remote_list(&names, repo) == 0) {
+        if (names.count == 0) {
+            [out appendString:@"hint: no remote is configured; add one with git remote add origin <url>\n"];
+        } else {
+            NSMutableArray<NSString *> *configured = [NSMutableArray array];
+            for (size_t i = 0; i < names.count; i++) {
+                [configured addObject:[NSString stringWithUTF8String:names.strings[i] ?: ""]];
+            }
+            [out appendFormat:@"hint: configured remotes: %@\n", [configured componentsJoinedByString:@", "]];
+        }
+        git_strarray_dispose(&names);
+    }
+    return NULL;
+}
+
+// git2/remote.h: GIT_EXTERN(size_t) git_remote_refspec_count(const git_remote *remote); GIT_EXTERN(const git_refspec *)git_remote_get_refspec(const git_remote *remote, size_t n);
+// git2/refspec.h: GIT_EXTERN(const char *) git_refspec_dst(const git_refspec *refspec); GIT_EXTERN(int) git_refspec_force(const git_refspec *refspec);
+// `git fetch origin main` refreshes origin/main in current git; libgit2 would only write
+// FETCH_HEAD for that bare refspec. The configured refspec that maps the branch is added so the
+// tracking branch moves too (the bare one stays: libgit2 resolves tags by name through it).
+static NSArray<NSString *> *fetchSpecs(git_remote *remote, NSArray<NSString *> *given) {
+    NSMutableArray<NSString *> *specs = [NSMutableArray array];
+    size_t count = git_remote_refspec_count(remote);
+    for (NSString *refspec in given) {
+        [specs addObject:refspec];
+        NSString *bare = [refspec hasPrefix:@"+"] ? [refspec substringFromIndex:1] : refspec;
+        if ([bare containsString:@":"] || [bare containsString:@"*"] || [bare hasPrefix:@"^"]) continue;
+        NSString *src = [NSString stringWithFormat:@"refs/heads/%@", bare];
+        for (size_t i = 0; i < count; i++) {
+            // git2/refspec.h: GIT_EXTERN(int) git_refspec_src_matches(const git_refspec *refspec, const char *refname); GIT_EXTERN(int) git_refspec_transform(git_buf *out, const git_refspec *spec, const char *name);
+            const git_refspec *spec = git_remote_get_refspec(remote, i);
+            if (!spec || !git_refspec_dst(spec) || !git_refspec_src_matches(spec, src.UTF8String)) continue;
+            git_buf dst;
+            memset(&dst, 0, sizeof(dst));
+            if (git_refspec_transform(&dst, spec, src.UTF8String) == 0 && dst.ptr) {
+                [specs addObject:[NSString stringWithFormat:@"%@%s:%s", git_refspec_force(spec) ? @"+" : @"", src.UTF8String, dst.ptr]];
+            }
+            git_buf_dispose(&dst);
+            break;
+        }
+    }
+    return specs;
+}
+
+// One fetch from `remote`, which the caller frees. `refspecs` nil means the remote's configured
+// ones. Returns libgit2's code; the report and any error message are already in `transfer.out`.
+// git2/remote.h: GIT_EXTERN(int) git_remote_fetch(git_remote *remote, const git_strarray *refspecs, const git_fetch_options *opts, const char *reflog_message);
+static int fetchFromRemote(git_remote *remote, NSArray<NSString *> *refspecs, git_fetch_prune_t prune,
+                           git_remote_autotag_option_t tags, NSString *verb, OCMGitTransferContext *transfer) {
+    NSMutableString *out = transfer.out;
+    NSString *url = maskedURL([NSString stringWithUTF8String:git_remote_url(remote) ?: ""]);
+    git_fetch_options opts = GIT_FETCH_OPTIONS_INIT;  // no depth in 1.1.0: shallow fetches are refused above
+    setupCallbacks(&opts.callbacks, transfer);
+    opts.prune = prune;
+    opts.download_tags = tags;
+    git_strarray specs;
+    if (!makePathspec(&specs, refspecs)) {
+        fail(out, @"out of memory");
+        return GIT_ERROR;
+    }
+    int rc = git_remote_fetch(remote, refspecs.count ? &specs : NULL, &opts, NULL);
+    freePathspec(&specs);
+    if (rc != 0) {
+        transferFailed(verb, rc, transfer, url);
+        return rc;
+    }
+    // git2/remote.h: GIT_EXTERN(const git_indexer_progress *) git_remote_stats(git_remote *remote);
+    const git_indexer_progress *stats = git_remote_stats(remote);
+    if (stats && stats->total_objects > 0) {
+        [out appendFormat:@"Receiving objects: 100%% (%u/%u), %@, done.\n", stats->received_objects, stats->total_objects, byteSize(stats->received_bytes)];
+        if (stats->total_deltas > 0) {
+            [out appendFormat:@"Resolving deltas: 100%% (%u/%u), done.\n", stats->indexed_deltas, stats->total_deltas];
+        }
+    }
+    if (transfer.refLines.length > 0) [out appendFormat:@"From %@\n%@", url, transfer.refLines];
+    return 0;
+}
+
+// The local branch HEAD points at (NULL when HEAD is detached or unborn) and its short name
+// (nil when detached). The result must be freed with git_reference_free.
+// git2/refs.h: GIT_EXTERN(const char *) git_reference_symbolic_target(const git_reference *ref); GIT_EXTERN(int) git_reference_lookup(git_reference **out, git_repository *repo, const char *name);
+// git2/branch.h: GIT_EXTERN(int) git_branch_lookup(git_reference **out, git_repository *repo, const char *branch_name, git_branch_t branch_type);
+static git_reference *headBranch(git_repository *repo, NSString **nameOut) {
+    git_reference *head = NULL, *branch = NULL;
+    const char *symbolic = NULL;
+    if (git_repository_head(&head, repo) == 0 && head) {
+        symbolic = git_reference_symbolic_target(head);
+    } else if (headUnborn(repo)) {
+        if (head) git_reference_free(head);
+        head = NULL;
+        if (git_reference_lookup(&head, repo, "HEAD") == 0 && head) symbolic = git_reference_symbolic_target(head);
+    }
+    if (head) git_reference_free(head);
+    if (symbolic) {
+        *nameOut = shortRefName([NSString stringWithUTF8String:symbolic]);
+        git_branch_lookup(&branch, repo, (*nameOut).UTF8String, GIT_BRANCH_LOCAL);
+    }
+    return branch;
+}
+
+// True when `branch` has an upstream, or when the remote already carries a branch of that name
+// (then `git push` without arguments is not creating anything new).
+// git2/branch.h: GIT_EXTERN(int) git_branch_upstream(git_reference **out, const git_reference *branch);
+static BOOL branchIsTracked(git_repository *repo, git_reference *branch, NSString *remoteName, NSString *branchName) {
+    git_reference *tracked = NULL;
+    BOOL trackedFound = NO;
+    if (git_branch_upstream(&tracked, branch) == 0 && tracked) trackedFound = YES;
+    if (tracked) git_reference_free(tracked);
+    if (trackedFound) return YES;
+    tracked = NULL;
+    NSString *name = [NSString stringWithFormat:@"refs/remotes/%@/%@", remoteName, branchName];
+    if (git_reference_lookup(&tracked, repo, name.UTF8String) == 0 && tracked) trackedFound = YES;
+    if (tracked) git_reference_free(tracked);
+    return trackedFound;
+}
+
+// Commits reachable from `from` but not from `other`; -1 when the walk cannot start. Bounded so
+// that a long divergence cannot hold the command hostage.
+// git2/revwalk.h: GIT_EXTERN(int) git_revwalk_hide(git_revwalk *walk, const git_oid *commit_id);
+static long countUnique(git_repository *repo, const git_oid *from, const git_oid *other) {
+    git_revwalk *walk = NULL;
+    if (git_revwalk_new(&walk, repo) != 0 || !walk) return -1;
+    long count = 0;
+    git_oid oid;
+    if (git_revwalk_push(walk, from) == 0 && git_revwalk_hide(walk, other) == 0) {
+        while (count < 100000 && git_revwalk_next(&oid, walk) == 0) {
+            if (gCancel) break;
+            count++;
+        }
+    }
+    git_revwalk_free(walk);
+    return count;
+}
+
+// git's message when a merge would overwrite uncommitted changes. Nothing has been touched.
+static void refuseOverwrite(NSArray<NSString *> *paths, NSMutableString *out) {
+    errorLine(out, @"Your local changes to the following files would be overwritten by merge:");
+    for (NSString *path in paths) [out appendFormat:@"\t%@\n", path];
+    [out appendString:@"Please commit your changes or stash them before you merge.\nAborting\n"];
+    [out appendString:@"hint: git stash is not supported on iOS; commit the changes instead\n"];
+}
+
+// `git diff --stat` between two trees (NULL is an empty tree), appended to `out`.
+// git2/diff.h: GIT_EXTERN(int) git_diff_get_stats(git_diff_stats **out, git_diff *diff); GIT_EXTERN(int) git_diff_stats_to_buf(git_buf *out, const git_diff_stats *stats, git_diff_stats_format_t format, size_t width); GIT_EXTERN(void) git_diff_stats_free(git_diff_stats *stats);
+static void printDiffStat(git_repository *repo, git_tree *oldTree, git_tree *newTree, NSMutableString *out) {
+    git_diff *diff = NULL;
+    git_diff_stats *stats = NULL;
+    git_buf text;
+    memset(&text, 0, sizeof(text));
+    if (git_diff_tree_to_tree(&diff, repo, oldTree, newTree, NULL) == 0 && diff &&
+        git_diff_get_stats(&stats, diff) == 0 && stats &&
+        git_diff_stats_to_buf(&text, stats, GIT_DIFF_STATS_FULL, 80) == 0 && text.ptr) {
+        [out appendFormat:@"%s", text.ptr];
+    }
+    git_buf_dispose(&text);
+    if (stats) git_diff_stats_free(stats);
+    if (diff) git_diff_free(diff);
+}
+
+// Moves the current branch (or an unborn HEAD) onto `their` without a merge commit. Refuses,
+// before touching anything, when uncommitted changes would be overwritten.
+// git2/merge.h: GIT_EXTERN(int) git_merge(git_repository *repo, const git_annotated_commit **their_heads, size_t their_heads_len, const git_merge_options *merge_opts, const git_checkout_options *checkout_opts);
+static void fastForward(git_repository *repo, git_annotated_commit *their, BOOL unborn, BOOL noStat,
+                        OCMGitTransferContext *transfer, NSMutableString *out) {
+    const git_annotated_commit *theirHeads[1] = { their };
+    const git_oid *newOid = git_annotated_commit_id(their);
+    git_commit *newCommit = NULL, *oldCommit = NULL;
+    git_tree *newTree = NULL, *oldTree = NULL;
+    git_oid oldOid;
+    memset(&oldOid, 0, sizeof(oldOid));
+    if (git_commit_lookup(&newCommit, repo, newOid) != 0 || !newCommit || git_commit_tree(&newTree, newCommit) != 0) {
+        fail(out, lastGitError());
+    } else {
+        // git2/refs.h: GIT_EXTERN(int) git_reference_name_to_id(git_oid *out, git_repository *repo, const char *name);
+        if (!unborn && git_reference_name_to_id(&oldOid, repo, "HEAD") == 0 && git_commit_lookup(&oldCommit, repo, &oldOid) == 0 && oldCommit) {
+            git_commit_tree(&oldTree, oldCommit);
+        }
+        // Dry run: GIT_CHECKOUT_NONE writes nothing, it only reports the conflicts.
+        transfer.cancelOnConflict = NO;
+        git_checkout_options checkout = GIT_CHECKOUT_OPTIONS_INIT;
+        checkout.checkout_strategy = GIT_CHECKOUT_NONE;
+        checkout.notify_flags = GIT_CHECKOUT_NOTIFY_CONFLICT;
+        checkout.notify_cb = mergeConflict;
+        checkout.notify_payload = (__bridge void *)transfer;
+        // Its return code is not consulted: the dry run only collects conflicts, and anything
+        // else it trips over (an unborn HEAD has no baseline) is better reported by git_merge.
+        git_checkout_tree(repo, (const git_object *)newCommit, &checkout);
+        if (transfer.conflicts.count > 0) {
+            refuseOverwrite(transfer.conflicts, out);
+        } else {
+            // The real checkout is SAFE (it never discards changes) and still cancels on a
+            // conflict, should anything change between the dry run and now.
+            transfer.cancelOnConflict = YES;
+            [transfer.conflicts removeAllObjects];
+            git_merge_options merge = GIT_MERGE_OPTIONS_INIT;
+            checkout.checkout_strategy = GIT_CHECKOUT_SAFE;
+            int rc = git_merge(repo, theirHeads, 1, &merge, &checkout);
+            if (rc != 0) {
+                if (transfer.conflicts.count > 0) refuseOverwrite(transfer.conflicts, out);
+                else fail(out, lastGitError());
+            } else {
+                [out appendFormat:@"Updating %@..%@\nFast-forward\n", unborn ? @"0000000" : shortOID(&oldOid), shortOID(newOid)];
+                if (!noStat) printDiffStat(repo, oldTree, newTree, out);
+            }
+        }
+    }
+    if (oldTree) git_tree_free(oldTree);
+    if (oldCommit) git_commit_free(oldCommit);
+    if (newTree) git_tree_free(newTree);
+    if (newCommit) git_commit_free(newCommit);
+}
+
+// `git fetch [remote] [refspec ...]`: downloads and updates the remote-tracking refs.
+static void runFetch(git_repository *repo, NSArray<NSString *> *args, NSMutableString *out) {
+    NSString *remoteName = nil;
+    NSMutableArray<NSString *> *refspecs = [NSMutableArray array];
+    git_fetch_prune_t prune = GIT_FETCH_PRUNE_UNSPECIFIED;
+    git_remote_autotag_option_t tags = GIT_REMOTE_DOWNLOAD_TAGS_UNSPECIFIED;
+    for (NSString *a in args) {
+        if ([a isEqualToString:@"-p"] || [a isEqualToString:@"--prune"]) { prune = GIT_FETCH_PRUNE; continue; }
+        if ([a isEqualToString:@"--no-prune"]) { prune = GIT_FETCH_NO_PRUNE; continue; }
+        if ([a isEqualToString:@"-t"] || [a isEqualToString:@"--tags"]) { tags = GIT_REMOTE_DOWNLOAD_TAGS_ALL; continue; }
+        if ([a isEqualToString:@"-n"] || [a isEqualToString:@"--no-tags"]) { tags = GIT_REMOTE_DOWNLOAD_TAGS_NONE; continue; }
+        if ([a isEqualToString:@"-v"] || [a isEqualToString:@"--verbose"] || [a isEqualToString:@"-q"] ||
+            [a isEqualToString:@"--quiet"] || [a isEqualToString:@"--progress"] ||
+            [a isEqualToString:@"--no-progress"] || [a isEqualToString:@"-f"] ||
+            [a isEqualToString:@"--force"] || [a isEqualToString:@"--update-head-ok"] ||
+            [a isEqualToString:@"--auto-gc"] || [a isEqualToString:@"--no-auto-gc"] ||
+            [a isEqualToString:@"--no-recurse-submodules"]) {
+            continue;
+        }
+        if ([a isEqualToString:@"--depth"] || [a hasPrefix:@"--depth="] || [a isEqualToString:@"--unshallow"] ||
+            [a isEqualToString:@"--deepen"] || [a hasPrefix:@"--deepen="] || [a hasPrefix:@"--shallow-"]) {
+            errorLine(out, @"shallow fetch (--depth) is not supported by the embedded git library; omit it for a full fetch");
+            return;
+        }
+        if ([a isEqualToString:@"--recursive"] || [a isEqualToString:@"--recurse-submodules"]) {
+            errorLine(out, @"submodules are not supported on iOS");
+            return;
+        }
+        if ([a hasPrefix:@"-"]) { unsupported(out, a); return; }
+        if (!remoteName) remoteName = a;
+        else [refspecs addObject:a];
+    }
+    git_remote *remote = lookupRemote(repo, remoteName ?: @"origin", out);
+    if (!remote) return;
+    OCMGitTransferContext *transfer = [[OCMGitTransferContext alloc] init];
+    transfer.out = out;
+    transfer.token = storedToken();
+    fetchFromRemote(remote, refspecs.count ? fetchSpecs(remote, refspecs) : nil, prune, tags, @"fetch", transfer);
+    git_remote_free(remote);
+}
+
+// `git pull [remote] [branch]`: fetch, then fast-forward the current branch. A real merge is
+// refused: rebase and merge are not supported on iOS.
+static void runPull(git_repository *repo, NSArray<NSString *> *args, NSMutableString *out) {
+    NSString *remoteArg = nil, *branchArg = nil;
+    BOOL noStat = NO;
+    for (NSString *a in args) {
+        if ([a isEqualToString:@"--ff-only"] || [a isEqualToString:@"--ff"] || [a isEqualToString:@"-q"] ||
+            [a isEqualToString:@"--quiet"] || [a isEqualToString:@"--no-rebase"] || [a isEqualToString:@"--no-edit"] ||
+            [a isEqualToString:@"-v"] || [a isEqualToString:@"--verbose"] || [a isEqualToString:@"--progress"] ||
+            [a isEqualToString:@"--no-progress"] || [a isEqualToString:@"--stat"] ||
+            [a isEqualToString:@"--no-autostash"] || [a isEqualToString:@"--no-verify-signatures"]) {
+            continue;
+        }
+        if ([a isEqualToString:@"--no-stat"]) { noStat = YES; continue; }
+        if ([a isEqualToString:@"--no-ff"] || [a isEqualToString:@"--squash"] || [a isEqualToString:@"-s"] ||
+            [a hasPrefix:@"--strategy"]) {
+            unsupported(out, [NSString stringWithFormat:@"%@ (merge commits are not supported on iOS; pull is fast-forward only)", a]);
+            return;
+        }
+        if ([a isEqualToString:@"-r"] || [a isEqualToString:@"--rebase"] || [a hasPrefix:@"--rebase="]) {
+            unsupported(out, [NSString stringWithFormat:@"%@ (rebase is not supported on iOS; pull is fast-forward only)", a]);
+            return;
+        }
+        if ([a isEqualToString:@"--autostash"]) { unsupported(out, @"--autostash (stash is not supported on iOS)"); return; }
+        if ([a isEqualToString:@"--depth"] || [a hasPrefix:@"--depth="] || [a isEqualToString:@"--unshallow"] ||
+            [a isEqualToString:@"--deepen"] || [a hasPrefix:@"--deepen="] || [a hasPrefix:@"--shallow-"]) {
+            errorLine(out, @"shallow fetch (--depth) is not supported by the embedded git library; omit it for a full fetch");
+            return;
+        }
+        if ([a isEqualToString:@"--recursive"] || [a isEqualToString:@"--recurse-submodules"]) {
+            errorLine(out, @"submodules are not supported on iOS");
+            return;
+        }
+        if ([a hasPrefix:@"-"]) { unsupported(out, a); return; }
+        if (!remoteArg) remoteArg = a;
+        else if (!branchArg) branchArg = a;
+        else { errorLine(out, [NSString stringWithFormat:@"too many arguments: %@", a]); return; }
+    }
+
+    NSString *currentBranch = nil;
+    git_reference *branch = headBranch(repo, &currentBranch);
+    git_buf text;
+    memset(&text, 0, sizeof(text));
+    NSString *remoteName = remoteArg;
+    // git2/branch.h: GIT_EXTERN(int) git_branch_upstream_remote(git_buf *buf, git_repository *repo, const char *refname); GIT_EXTERN(const char *) git_reference_name(const git_reference *ref);
+    if (!remoteName && branch &&
+        git_branch_upstream_remote(&text, repo, git_reference_name(branch)) == 0 && text.ptr) {
+        remoteName = [NSString stringWithUTF8String:text.ptr];
+    }
+    git_buf_dispose(&text);
+    if (!remoteName) remoteName = @"origin";
+    git_remote *remote = lookupRemote(repo, remoteName, out);
+    if (!remote) {
+        if (branch) git_reference_free(branch);
+        return;
+    }
+    NSString *branchName = branchArg;
+    if (!branchName && branch) {
+        git_reference *upstream = NULL;
+        if (git_branch_upstream(&upstream, branch) == 0 && upstream) {
+            // git2/refs.h: GIT_EXTERN(const char *) git_reference_shorthand(const git_reference *ref);
+            const char *shorthand = git_reference_shorthand(upstream);
+            NSString *name = shorthand ? [NSString stringWithUTF8String:shorthand] : @"";
+            NSString *prefix = [remoteName stringByAppendingString:@"/"];
+            branchName = [name hasPrefix:prefix] ? [name substringFromIndex:prefix.length] : name;
+        }
+        if (upstream) git_reference_free(upstream);
+    }
+    if (!branchName) branchName = currentBranch;  // may or may not exist on the remote
+
+    OCMGitTransferContext *transfer = [[OCMGitTransferContext alloc] init];
+    transfer.out = out;
+    transfer.token = storedToken();
+    if (fetchFromRemote(remote, nil, GIT_FETCH_PRUNE_UNSPECIFIED, GIT_REMOTE_DOWNLOAD_TAGS_UNSPECIFIED, @"pull", transfer) != 0) {
+        git_remote_free(remote);
+        if (branch) git_reference_free(branch);
+        return;
+    }
+    if (git_repository_state(repo) != GIT_REPOSITORY_STATE_NONE) {
+        // git2/repository.h: GIT_EXTERN(int) git_repository_state(git_repository *repo);
+        fail(out, @"You have not concluded your merge (MERGE_HEAD exists) or another operation is still in progress; finish it on another machine before pulling");
+        git_remote_free(remote);
+        if (branch) git_reference_free(branch);
+        return;
+    }
+
+    NSString *trackingName = branchName ? [NSString stringWithFormat:@"refs/remotes/%@/%@", remoteName, branchName] : nil;
+    git_reference *theirRef = NULL;
+    if (trackingName) git_reference_lookup(&theirRef, repo, trackingName.UTF8String);
+    if (!theirRef && !branchArg) {
+        // Nothing of ours on the remote by that name (or a detached HEAD): take the branch the
+        // remote treats as its default. Only the fetch that just ran can tell.
+        // git2/remote.h: GIT_EXTERN(int) git_remote_default_branch(git_buf *out, git_remote *remote);
+        git_buf defaultName;
+        memset(&defaultName, 0, sizeof(defaultName));
+        if (git_remote_default_branch(&defaultName, remote) == 0 && defaultName.ptr) {
+            branchName = shortRefName([NSString stringWithUTF8String:defaultName.ptr]);
+            git_reference_lookup(&theirRef, repo, [NSString stringWithFormat:@"refs/remotes/%@/%@", remoteName, branchName].UTF8String);
+        }
+        git_buf_dispose(&defaultName);
+    }
+    if (!theirRef) {
+        fail(out, [NSString stringWithFormat:@"couldn't find remote ref %@", branchName ?: @"(none)"]);
+        if (!branchArg) {
+            [out appendFormat:@"hint: there is no tracking information for branch %@; name the remote and the branch: git pull <remote> <branch>\n", currentBranch ?: @"HEAD"];
+        }
+        git_remote_free(remote);
+        if (branch) git_reference_free(branch);
+        return;
+    }
+    // git2/annotated_commit.h: GIT_EXTERN(int) git_annotated_commit_from_ref(git_annotated_commit **out, git_repository *repo, const git_reference *ref);
+    git_annotated_commit *their = NULL;
+    if (git_annotated_commit_from_ref(&their, repo, theirRef) != 0 || !their) {
+        fail(out, lastGitError());
+    } else {
+        const git_annotated_commit *theirHeads[1] = { their };
+        git_merge_analysis_t analysis = GIT_MERGE_ANALYSIS_NONE;
+        git_merge_preference_t preference = GIT_MERGE_PREFERENCE_NONE;
+        // git2/merge.h: GIT_EXTERN(int) git_merge_analysis(git_merge_analysis_t *analysis_out, git_merge_preference_t *preference_out, git_repository *repo, const git_annotated_commit **their_heads, size_t their_heads_len);
+        if (git_merge_analysis(&analysis, &preference, repo, theirHeads, 1) != 0) {
+            fail(out, lastGitError());
+        } else if (analysis & GIT_MERGE_ANALYSIS_UP_TO_DATE) {
+            [out appendString:@"Already up to date.\n"];
+        } else if (analysis & (GIT_MERGE_ANALYSIS_FASTFORWARD | GIT_MERGE_ANALYSIS_UNBORN)) {
+            if (preference & GIT_MERGE_PREFERENCE_NO_FASTFORWARD) {
+                fail(out, @"Not possible to fast-forward, aborting.");
+                [out appendString:@"hint: merge.ff=false asks for a merge commit and merge is not supported on iOS; drop the setting or pull on another machine\n"];
+            } else {
+                fastForward(repo, their, (analysis & GIT_MERGE_ANALYSIS_UNBORN) != 0, noStat, transfer, out);
+            }
+        } else {
+            // Diverged (or unrelated) histories: only a merge or a rebase could reconcile them.
+            git_oid ours;
+            long ahead = -1, behind = -1;
+            if (git_reference_name_to_id(&ours, repo, "HEAD") == 0) {
+                ahead = countUnique(repo, &ours, git_annotated_commit_id(their));
+                behind = countUnique(repo, git_annotated_commit_id(their), &ours);
+            }
+            fail(out, @"diverged: rebase and merge are not supported on iOS");
+            if (ahead >= 0 && behind >= 0) {
+                [out appendFormat:@"hint: %@ is %ld commit(s) ahead of and %ld behind %@/%@\n",
+                 currentBranch ?: @"HEAD", ahead, behind, remoteName, branchName ?: @""];
+                [out appendFormat:@"hint: reconcile the branches on another machine (git pull --rebase), or run git reset --hard %@/%@ to discard the %ld local commit(s)\n",
+                 remoteName, branchName ?: @"", ahead];
+            }
+        }
+    }
+    if (their) git_annotated_commit_free(their);
+    git_reference_free(theirRef);
+    git_remote_free(remote);
+    if (branch) git_reference_free(branch);
+}
+
+// True for a path or file:// URL, which never asks for credentials.
+static BOOL isLocalURL(NSString *url) {
+    NSRange scheme = [url rangeOfString:@"://"];
+    if (scheme.location == NSNotFound) return YES;
+    return [[url substringToIndex:scheme.location] caseInsensitiveCompare:@"file"] == NSOrderedSame;
+}
+
+// The tip the remote advertised for `refname` during the push that just ran. libgit2 keeps the
+// list after disconnecting, so this costs no second connection.
+// git2/net.h: struct git_remote_head { int local; git_oid oid; git_oid loid; char *name; char *symref_target; };
+// git2/remote.h: GIT_EXTERN(int) git_remote_ls(const git_remote_head ***out, size_t *size, git_remote *remote);
+static BOOL remoteTip(git_oid *out, git_remote *remote, NSString *refname) {
+    const git_remote_head **heads = NULL;
+    size_t count = 0;
+    if (git_remote_ls(&heads, &count, remote) != 0 || !heads) return NO;
+    for (size_t i = 0; i < count; i++) {
+        const git_remote_head *head = heads[i];
+        if (head && head->name && [refname isEqualToString:[NSString stringWithUTF8String:head->name]]) {
+            *out = head->oid;
+            return YES;
+        }
+    }
+    return NO;
+}
+
+// `git push [-u] [remote] [branch]`: sends one local branch to the branch of the same name.
+static void runPush(git_repository *repo, NSArray<NSString *> *args, NSMutableString *out) {
+    BOOL setUpstream = NO, verbose = NO;
+    NSString *remoteArg = nil, *branchArg = nil;
+    for (NSString *a in args) {
+        if ([a isEqualToString:@"-u"] || [a isEqualToString:@"--set-upstream"]) { setUpstream = YES; continue; }
+        if ([a isEqualToString:@"-v"] || [a isEqualToString:@"--verbose"]) { verbose = YES; continue; }
+        if ([a isEqualToString:@"-q"] || [a isEqualToString:@"--quiet"] ||
+            [a isEqualToString:@"--progress"] ||
+            [a isEqualToString:@"--no-progress"] || [a isEqualToString:@"--no-verify"] ||
+            [a isEqualToString:@"--verify"] || [a isEqualToString:@"--thin"] ||
+            [a isEqualToString:@"--no-thin"]) {
+            continue;
+        }
+        if ([a isEqualToString:@"-f"] || [a isEqualToString:@"--force"] || [a hasPrefix:@"--force-"]) {
+            unsupported(out, [NSString stringWithFormat:@"%@ (rewriting the remote history is not supported)", a]);
+            return;
+        }
+        if ([a isEqualToString:@"-d"] || [a isEqualToString:@"--delete"]) {
+            unsupported(out, @"--delete (removing remote branches is not supported)");
+            return;
+        }
+        if ([a hasPrefix:@"-"]) { unsupported(out, a); return; }
+        if ([a containsString:@":"]) {
+            unsupported(out, [NSString stringWithFormat:@"refspec %@ (push the branch under its own name)", a]);
+            return;
+        }
+        if (!remoteArg) remoteArg = a;
+        else if (!branchArg) branchArg = a;
+        else { errorLine(out, [NSString stringWithFormat:@"too many arguments: %@", a]); return; }
+    }
+
+    NSString *currentBranch = nil;
+    git_reference *head = headBranch(repo, &currentBranch);
+    git_reference *branch = NULL;  // the local branch that goes out
+    git_remote *remote = NULL;
+    NSString *remoteName = remoteArg, *branchName = branchArg;
+    if (remoteName && (git_remote_lookup(&remote, repo, remoteName.UTF8String) != 0 || !remote)) {
+        // Not a remote: `git push feature` sends that branch to the default remote.
+        remote = NULL;
+        if (branchName || git_branch_lookup(&branch, repo, remoteName.UTF8String, GIT_BRANCH_LOCAL) != 0 || !branch) {
+            fail(out, [NSString stringWithFormat:@"'%@' does not appear to be a git repository", remoteName]);
+            if (branch) git_reference_free(branch);
+            if (head) git_reference_free(head);
+            return;
+        }
+        branchName = remoteName;
+        remoteName = nil;
+    }
+    if (!remote) {
+        git_buf text;
+        memset(&text, 0, sizeof(text));
+        if (!remoteName && head &&
+            git_branch_upstream_remote(&text, repo, git_reference_name(head)) == 0 && text.ptr) {
+            remoteName = [NSString stringWithUTF8String:text.ptr];
+        }
+        git_buf_dispose(&text);
+        remote = lookupRemote(repo, remoteName ?: @"origin", out);
+        if (!remote) {
+            if (branch) git_reference_free(branch);
+            if (head) git_reference_free(head);
+            return;
+        }
+    }
+    remoteName = remoteName ?: @"origin";
+    NSString *rawURL = [NSString stringWithUTF8String:(git_remote_pushurl(remote) ?: git_remote_url(remote)) ?: ""];
+    NSString *url = maskedURL(rawURL);
+
+    if (!branch && branchName) {
+        if ([branchName isEqualToString:@"HEAD"] && currentBranch) branchName = currentBranch;
+        if (git_branch_lookup(&branch, repo, branchName.UTF8String, GIT_BRANCH_LOCAL) != 0 || !branch || !git_reference_target(branch)) {
+            if (branch) git_reference_free(branch);
+            branch = NULL;
+            errorLine(out, [NSString stringWithFormat:@"src refspec %@ does not match any", branchName]);
+            errorLine(out, [NSString stringWithFormat:@"failed to push some refs to '%@'", url]);
+            git_remote_free(remote);
+            if (head) git_reference_free(head);
+            return;
+        }
+    } else if (!branch) {
+        branch = head;
+        head = NULL;
+        branchName = currentBranch;
+        if (!branch || !git_reference_target(branch)) {
+            if (branchName) {
+                errorLine(out, [NSString stringWithFormat:@"src refspec %@ does not match any", branchName]);
+                errorLine(out, [NSString stringWithFormat:@"failed to push some refs to '%@'", url]);
+            } else {
+                fail(out, @"You are not currently on a branch.");
+            }
+            git_remote_free(remote);
+            if (branch) git_reference_free(branch);
+            return;
+        }
+        // push.default=simple: a branch without an upstream goes out only with -u.
+        if (!remoteArg && !branchArg && !setUpstream && !branchIsTracked(repo, branch, remoteName, branchName)) {
+            fail(out, [NSString stringWithFormat:@"The current branch %@ has no upstream branch.\nTo push the current branch and set the remote as upstream, use\n\n    git push --set-upstream %@ %@\n", branchName, remoteName, branchName]);
+            git_remote_free(remote);
+            git_reference_free(branch);
+            return;
+        }
+    }
+
+    // A local path needs no credentials; everything else is a token from the Keychain, and
+    // nothing else: no prompt, nothing read from the URL.
+    NSString *token = storedToken();
+    if (token.length == 0 && !isLocalURL(rawURL)) {
+        fail(out, @"push needs a token: add one in Настройки → Git");
+        git_remote_free(remote);
+        git_reference_free(branch);
+        return;
+    }
+
+    const git_oid *localOid = git_reference_target(branch);
+
+    OCMGitTransferContext *transfer = [[OCMGitTransferContext alloc] init];
+    transfer.out = out;
+    transfer.token = token;
+    // git2/remote.h: GIT_EXTERN(int) git_remote_push(git_remote *remote, const git_strarray *refspecs, const git_push_options *opts);
+    git_push_options opts = GIT_PUSH_OPTIONS_INIT;
+    setupCallbacks(&opts.callbacks, transfer);
+    git_strarray specs;
+    NSString *remoteRef = [NSString stringWithFormat:@"refs/heads/%@", branchName];
+    if (!makePathspec(&specs, @[[NSString stringWithFormat:@"%@:%@", remoteRef, remoteRef]])) {
+        fail(out, @"out of memory");
+    } else {
+        int rc = git_remote_push(remote, &specs, &opts);
+        freePathspec(&specs);
+        if (gCancel || rc == GIT_EUSER) {
+            errorLine(out, @"push cancelled");
+        } else if (rc == GIT_ENONFASTFORWARD) {
+            // Refused here, before anything was sent: the remote has commits this copy lacks.
+            [out appendFormat:@"To %@\n ! [rejected]        %@ -> %@ (non-fast-forward)\n", url, branchName, branchName];
+            errorLine(out, [NSString stringWithFormat:@"failed to push some refs to '%@'", url]);
+            [out appendString:@"hint: the remote branch has commits this copy does not have; fetch first, and if the histories have diverged reconcile them on another machine (rebase is not supported on iOS)\n"];
+        } else if (rc != 0) {
+            transferFailed(@"push", rc, transfer, url);
+        } else {
+            // The tip the remote started from tells "up to date" from "new branch" apart, and
+            // confirms the update independently of the per-ref callback.
+            git_oid before;
+            BOOL hadBefore = remoteTip(&before, remote, remoteRef);
+            BOOL moved = (hadBefore && localOid && !git_oid_equal(&before, localOid));
+            if (transfer.rejectedRefs > 0) {
+                [out appendFormat:@"To %@\n ! [rejected]        %@ -> %@ (%@)\n", url, branchName, branchName, transfer.rejectReason ?: @""];
+                errorLine(out, [NSString stringWithFormat:@"failed to push some refs to '%@'", url]);
+            } else if (moved || transfer.pushedRefs > 0) {
+                if (hadBefore) {
+                    [out appendFormat:@"To %@\n   %@..%@  %@ -> %@\n", url, shortOID(&before), shortOID(localOid), branchName, branchName];
+                } else {
+                    [out appendFormat:@"To %@\n * [new branch]      %@ -> %@\n", url, branchName, branchName];
+                }
+            } else if (verbose) {
+                [out appendFormat:@"To %@\n = [up to date]      %@ -> %@\n", url, branchName, branchName];
+            } else {
+                [out appendString:@"Everything up-to-date\n"];
+            }
+            if (setUpstream && transfer.rejectedRefs == 0) {
+                // The tracking ref exists now: libgit2 updated it with the push (or it was already there).
+                // git2/branch.h: GIT_EXTERN(int) git_branch_set_upstream(git_reference *branch, const char *branch_name);
+                NSString *upstreamName = [NSString stringWithFormat:@"%@/%@", remoteName, branchName];
+                if (git_branch_set_upstream(branch, upstreamName.UTF8String) != 0) {
+                    errorLine(out, [NSString stringWithFormat:@"the push went through but %@ could not be set as the upstream of %@: %@", upstreamName, branchName, lastGitError()]);
+                } else {
+                    [out appendFormat:@"branch '%@' set up to track '%@'.\n", branchName, upstreamName];
+                }
+            }
+        }
+    }
+    git_remote_free(remote);
+    if (branch) git_reference_free(branch);
 }
 
 // MARK: - config (shared by the repository and --global forms)
@@ -1371,6 +2222,24 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
         return out;
     }
 
+    if ([sub isEqualToString:@"fetch"]) {
+        runFetch(repo, args, out);
+        git_repository_free(repo);
+        return out;
+    }
+
+    if ([sub isEqualToString:@"pull"]) {
+        runPull(repo, args, out);
+        git_repository_free(repo);
+        return out;
+    }
+
+    if ([sub isEqualToString:@"push"]) {
+        runPush(repo, args, out);
+        git_repository_free(repo);
+        return out;
+    }
+
     if ([sub isEqualToString:@"config"]) {
         git_config *cfg = NULL;
         if (git_repository_config(&cfg, repo) != 0 || !cfg) {
@@ -1383,7 +2252,7 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
         return out;
     }
 
-    [out appendFormat:@"git: '%@' is not supported on iOS (available: init, clone, status, add, reset, commit, log, diff, branch, checkout, switch, rev-parse, remote, config, version)\n", sub];
+    [out appendFormat:@"git: '%@' is not supported on iOS (available: init, clone, fetch, pull, push, status, add, reset, commit, log, diff, branch, checkout, switch, rev-parse, remote, config, version)\n", sub];
     gExit = 1;
     git_repository_free(repo);
     return out;

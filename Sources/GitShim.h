@@ -11,8 +11,8 @@ BOOL OCMGitIsCommand(NSString *command);
 /// Exit status of the last OCMGitRun call.
 int OCMGitLastExit(void);
 
-/// Asks the running command (a clone in progress) to stop; the next libgit2
-/// progress callback aborts with "clone cancelled". Safe from any thread.
+/// Asks the running command (a clone, fetch or push in progress) to stop; the next libgit2
+/// progress callback aborts with "<command> cancelled". Safe from any thread.
 void OCMGitCancel(void);
 
 NS_ASSUME_NONNULL_END

@@ -71,6 +71,13 @@ final class ServerConfig {
         set { defaults.set(newValue, forKey: "ocm.zen.base") }
     }
 
+    /// Token for `git fetch`, `pull` and `push` to private repositories over HTTPS.
+    /// `GitShim.m` reads this Keychain item directly, so its account name is duplicated there.
+    var gitToken: String {
+        get { Keychain.get("ocm.git.token") ?? "" }
+        set { Keychain.set("ocm.git.token", newValue) }
+    }
+
     var hasServer: Bool { !serverURL.isEmpty }
 
     /// The last Keychain write that failed, in words Settings can show.

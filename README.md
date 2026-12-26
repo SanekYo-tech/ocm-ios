@@ -8,7 +8,7 @@
 - **Рабочая папка** — `Файлы → На iPhone → OpenCode`. Туда кладутся проекты; агент читает и меняет файлы на устройстве.
 - **AI-агент** — потоковые ответы, размышления, tool-cards, diff, todo, история сессий.
 - **Unix-терминал** — `ls`, `cat`, `grep`, `sed`, `awk`, `find`, `sort`, `uniq`, `wc`, `diff`, `cp`, `mv`, `rm`, `mkdir`, `tar`, `gzip` и другие команды через [ios_system](https://github.com/holzschu/ios_system).
-- **Git** — libgit2: `init`, `status`, `add`, `reset`, `commit` (`-m`, `-a`, `--amend`), `log`, `diff`, `branch`, `checkout`/`switch`, `rev-parse`, `remote`, `config` (в том числе `--global`), `clone` (только публичные HTTPS-репозитории). Неподдерживаемые флаги возвращают ошибку, а не игнорируются.
+- **Git** — libgit2: `init`, `status`, `add`, `reset`, `commit` (`-m`, `-a`, `--amend`), `log`, `diff`, `branch`, `checkout`/`switch`, `rev-parse`, `remote`, `config` (в том числе `--global`), `clone`, `fetch`, `pull` (только fast-forward) и `push` (с `-u`). Для приватных репозиториев по HTTPS — токен в «Настройки → Git» (GitHub: классический токен со scope `repo` или fine-grained с Contents: Read and write; GitLab и Gitea тоже поддерживаются). Неподдерживаемые флаги возвращают ошибку, а не игнорируются.
 - **Python 3.13 (beta)** — `python3 script.py`, `python3 -c "..."`. Рантайм загружается динамически: если он несовместим с устройством, приложение показывает ошибку вместо падения. Есть стандартная библиотека, `ssl`, `sqlite3` и бинарные модули; без pip.
 - **OpenCode Zen** — вход в аккаунт OpenCode по device-flow (Google/GitHub в Safari) или личный API-ключ. С ключом доступны платные модели и модели Go; бесплатные модели Console разрешает только официальному OpenCode.
 - **`config.json`** — редактируется в «Файлах» или в Настройках: `model`, `agents`, `permissions`, `instructions`, `providers` и остальная структура OpenCode.
@@ -54,7 +54,7 @@ IPA **без подписи**. Подпиши своим Apple ID через **S
 
 - Нет Node.js/npm и компиляторов.
 - Python beta: нет pip и нативных пакетов. `ssl` и `sqlite3` есть; для HTTPS-запросов из Python используется встроенный набор корневых сертификатов Mozilla (`Resources/cacert.pem`).
-- Git: нет `pull`/`push`/`fetch`/`merge`/`stash`/`rebase`; `clone` — только публичные репозитории по HTTPS (авторизация, SSH и `--depth` не поддерживаются).
+- Git: нет `merge`/`rebase`/`stash`; `pull` — только fast-forward, расхождение веток нужно разрешить на другом компьютере; `clone` — только публичные репозитории по HTTPS (авторизация при клонировании, SSH и `--depth` не поддерживаются).
 - iOS не разрешает фоновый сервер и произвольные бинарники.
 
 ## Сборка

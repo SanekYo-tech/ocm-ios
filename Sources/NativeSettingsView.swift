@@ -73,6 +73,8 @@ struct NativeSettingsView: View {
                     }
                 }
 
+                GitTokenSection()
+
                 Section("Уведомления") {
                     if notificationStatus == .denied {
                         // The toggle cannot grant permission; send the user to the system settings.
@@ -153,6 +155,56 @@ struct NativeSettingsView: View {
                 self.notificationStatus = settings.authorizationStatus
             }
         }
+    }
+}
+
+/// Git token for `fetch` / `pull` / `push` over HTTPS. The stored value is never shown: the field
+/// stays empty and only the placeholder says whether a token is set.
+private struct GitTokenSection: View {
+    @State private var input = ""
+    @State private var stored = false
+    @State private var error: String?
+
+    private var trimmed: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        Section {
+            SecureField(stored ? "Токен сохранён — введите новый, чтобы заменить" : "ghp_… или github_pat_…", text: $input)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !trimmed.isEmpty {
+                Button("Сохранить токен") { save() }
+            }
+            if stored {
+                Button("Удалить токен", role: .destructive) { remove() }
+            }
+            if let error {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(OCTheme.red)
+            }
+        } header: {
+            Text("Git")
+        } footer: {
+            Text("Токен нужен для git fetch, pull и push в приватные репозитории по HTTPS. На GitHub создайте его в Settings → Developer settings → Personal access tokens: классический токен со scope `repo` или fine-grained токен с доступом Contents: Read and write. GitLab и Gitea тоже поддерживаются.")
+        }
+        .onAppear { stored = !ServerConfig.shared.gitToken.isEmpty }
+    }
+
+    /// An empty field changes nothing.
+    private func save() {
+        let token = trimmed
+        guard !token.isEmpty else { return }
+        ServerConfig.shared.gitToken = token
+        error = ServerConfig.shared.lastKeychainError
+        stored = !ServerConfig.shared.gitToken.isEmpty
+        if error == nil { input = "" }
+    }
+
+    private func remove() {
+        ServerConfig.shared.gitToken = ""
+        error = ServerConfig.shared.lastKeychainError
+        stored = !ServerConfig.shared.gitToken.isEmpty
     }
 }
 
