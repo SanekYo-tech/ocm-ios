@@ -82,9 +82,12 @@ public enum UnifiedDiff {
     }
 
     private static func lines(_ text: String) -> Lines {
-        let all = text.split(separator: "\n", omittingEmptySubsequences: false)
-        let truncated = all.count > maxLines
-        let kept = truncated ? Array(all.prefix(maxLines)) : all
+        // `split` without omission keeps an empty part after a final newline, and makes one
+        // for an empty text; git counts neither as a line.
+        var parts: [Substring] = text.isEmpty ? [] : text.split(separator: "\n", omittingEmptySubsequences: false)
+        if text.hasSuffix("\n") { parts.removeLast() }
+        let truncated = parts.count > maxLines
+        let kept = truncated ? Array(parts.prefix(maxLines)) : parts
         var lines: [Line] = []
         lines.reserveCapacity(kept.count)
         for part in kept {
