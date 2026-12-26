@@ -94,12 +94,33 @@ targets:
         PROVISIONING_PROFILE_SPECIFIER: ""
         OTHER_LDFLAGS: "$(inherited) -lc++"
 
+  # Simulator-runnable tests for the Objective-C shims and the Swift shell.
+  # XcodeGen sets TEST_HOST / BUNDLE_LOADER because this target depends on the
+  # app, so the tests run inside the app process and `@testable import` works.
+  OpenCodeMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - Tests/Unit
+    dependencies:
+      - target: OpenCodeMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "app.opencodemob.ios.tests"
+        GENERATE_INFOPLIST_FILE: "YES"
+
 schemes:
   OpenCodeMobile:
     build:
       targets:
         OpenCodeMobile: all
+        OpenCodeMobileTests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - OpenCodeMobileTests
     archive:
       config: Release

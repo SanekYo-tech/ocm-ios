@@ -1,0 +1,251 @@
+name: Simulator tests
+
+on:
+  push:
+    branches: [main, 'refactor/**']
+    paths:
+      - 'Sources/**'
+      - 'Packages/**'
+      - 'Tests/**'
+      - 'project.yml'
+      - 'Vendor/**'
+      - 'scripts/**'
+      - '.github/workflows/simulator-tests.yml'
+  pull_request:
+    paths:
+      - 'Sources/**'
+      - 'Packages/**'
+      - 'Tests/**'
+      - 'project.yml'
+      - 'Vendor/**'
+      - 'scripts/**'
+      - '.github/workflows/simulator-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+
+    env:
+      SCHEME: OpenCodeMobile
+      PROJECT: OpenCodeMobile.xcodeproj
+      XCODEGEN_VERSION: "2.46.0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          lfs: false
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$XCODE_APP" ]; then XCODE_APP="$(ls -d /Applications/Xcode*.app | sort -V | tail -n1)"; fi
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+
+      - name: Restore BoringSSL cache
+        id: bssl
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            Vendor/BoringSSL.xcframework
+            Vendor/BoringSSL/include
+          key: boringssl-629a0ef2-macos-${{ hashFiles('scripts/build_boringssl_ios.sh', 'scripts/make_xcframework.sh', 'scripts/BoringSSL-Info.plist') }}
+
+      - name: Build BoringSSL
+        id: bsslbuild
+        if: steps.bssl.outputs.cache-hit != 'true'
+        run: |
+          chmod +x scripts/build_boringssl_ios.sh scripts/make_xcframework.sh
+          ./scripts/build_boringssl_ios.sh
+
+      - name: Save BoringSSL cache
+        # The same key as the device build, so a BoringSSL built here is reused there.
+        if: always() && steps.bssl.outputs.cache-hit != 'true' && steps.bsslbuild.conclusion == 'success'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            Vendor/BoringSSL.xcframework
+            Vendor/BoringSSL/include
+          key: ${{ steps.bssl.outputs.cache-primary-key }}
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          PREFIX="$RUNNER_TEMP/xcodegen-prefix"
+          rm -rf "$PREFIX" "$RUNNER_TEMP/xcodegen" "$RUNNER_TEMP/xcodegen.zip"
+          mkdir -p "$PREFIX"
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          bash "$RUNNER_TEMP/xcodegen/xcodegen/install.sh" "$PREFIX"
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          "$PREFIX/bin/xcodegen" --version
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+          xcodebuild -list -project "$PROJECT"
+
+      - name: Pick a simulator
+        id: simulator
+        run: |
+          set -euo pipefail
+          DEVICES="$RUNNER_TEMP/devices.txt"
+          DEVICES_JSON="$RUNNER_TEMP/devices.json"
+          PICKED="$RUNNER_TEMP/simulator.txt"
+          xcrun simctl list devices available | tee "$DEVICES"
+          xcrun simctl list devices available --json > "$DEVICES_JSON"
+          # The image has its own device list, so the first available iPhone in
+          # the listing is taken instead of a hard-coded name.
+          python3 - "$DEVICES_JSON" > "$PICKED" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as handle:
+              runtimes = json.load(handle).get("devices", {})
+          for runtime in runtimes:
+              for device in runtimes[runtime]:
+                  if device.get("isAvailable") and device.get("name", "").startswith("iPhone"):
+                      sys.stdout.write(device["udid"] + "\n" + device["name"] + "\n")
+                      raise SystemExit(0)
+          PY
+          if [ ! -s "$PICKED" ]; then
+            echo "::error::no available iPhone simulator on this image"
+            cat "$DEVICES"
+            exit 1
+          fi
+          { IFS= read -r UDID || true; IFS= read -r NAME || true; } < "$PICKED"
+          echo "Using $NAME ($UDID)"
+          echo "UDID=$UDID" >> "$GITHUB_OUTPUT"
+          echo "NAME=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Run tests
+        id: tests
+        env:
+          # xcodebuild hands variables with this prefix to the test process with the
+          # prefix stripped; it is also passed as a setting below to cover both forms.
+          TEST_RUNNER_OCM_NETWORK_TESTS: "1"
+        run: |
+          set -o pipefail
+          UDID="${{ steps.simulator.outputs.UDID }}"
+          DERIVED="$RUNNER_TEMP/DerivedData"
+          RESULTS="$RUNNER_TEMP/tests.xcresult"
+          LOG="$RUNNER_TEMP/xcodebuild-test.log"
+          rm -rf "$DERIVED" "$RESULTS" "$LOG"
+          # Ad-hoc signing, which is what Xcode itself does for the simulator: no
+          # certificate or team is involved, and every bundle (host app, embedded
+          # frameworks, test bundle) still carries a signature. ONLY_ACTIVE_ARCH=YES
+          # on this Intel host builds x86_64, the slice the vendored frameworks ship.
+          args=(
+            xcodebuild test
+            -project "$PROJECT"
+            -scheme "$SCHEME"
+            -configuration Debug
+            -destination "platform=iOS Simulator,id=$UDID"
+            -derivedDataPath "$DERIVED"
+            -resultBundlePath "$RESULTS"
+            ONLY_ACTIVE_ARCH=YES
+            CODE_SIGN_IDENTITY=-
+            CODE_SIGNING_REQUIRED=NO
+            TEST_RUNNER_OCM_NETWORK_TESTS=1
+          )
+          status=0
+          if command -v xcbeautify >/dev/null 2>&1; then
+            "${args[@]}" 2>&1 | tee "$LOG" | xcbeautify || status=$?
+          else
+            "${args[@]}" 2>&1 | tee "$LOG" || status=$?
+          fi
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          # Leave the step failing so the artifacts below are collected.
+          exit "$status"
+
+      - name: Job summary
+        if: always()
+        env:
+          TEST_STATUS: ${{ steps.tests.outputs.status }}
+          TEST_DEVICE: ${{ steps.simulator.outputs.NAME }} (${{ steps.simulator.outputs.UDID }})
+        run: |
+          set -u
+          RESULTS="$RUNNER_TEMP/tests.xcresult"
+          SUMMARY_JSON="$RUNNER_TEMP/summary.json"
+          ERR="$RUNNER_TEMP/xcresulttool.err"
+          {
+            echo "## Simulator tests"
+            echo ""
+            echo "Device: ${TEST_DEVICE:-not selected}"
+            echo "xcodebuild exit status: ${TEST_STATUS:-unknown}"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -d "$RESULTS" ]; then
+            echo "No result bundle: the build did not reach the tests." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The current form of the subcommand in Xcode 16+; a failure here must
+          # not fail the job.
+          if ! xcrun xcresulttool get test-results summary --path "$RESULTS" > "$SUMMARY_JSON" 2> "$ERR"; then
+            {
+              echo "xcresulttool could not summarise the result bundle:"
+              echo ""
+              echo '```'
+              head -n 20 "$ERR" || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 - "$SUMMARY_JSON" >> "$GITHUB_STEP_SUMMARY" <<'PY' || echo "The result bundle could not be parsed." >> "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          with open(sys.argv[1]) as handle:
+              summary = json.load(handle)
+          def count(key):
+              value = summary.get(key)
+              return value if isinstance(value, int) else "?"
+          print("Result: **%s** - executed **%s**, passed **%s**, failed **%s**, skipped **%s**" % (
+              summary.get("result", "unknown"), count("totalTestCount"), count("passedTests"),
+              count("failedTests"), count("skippedTests")))
+          print()
+          print("```json")
+          for key in ("result", "totalTestCount", "passedTests", "failedTests", "skippedTests", "expectedFailures"):
+              if key in summary:
+                  print("  %s: %s" % (key, json.dumps(summary[key])))
+          print("```")
+          PY
+
+      - name: Package failure artifacts
+        if: failure()
+        run: |
+          set -u
+          OUT="$RUNNER_TEMP/failure-artifacts"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+          if [ -d "$RUNNER_TEMP/tests.xcresult" ]; then
+            ditto -c -k --keepParent "$RUNNER_TEMP/tests.xcresult" "$OUT/tests.xcresult.zip"
+          fi
+          if [ -f "$RUNNER_TEMP/xcodebuild-test.log" ]; then
+            cp "$RUNNER_TEMP/xcodebuild-test.log" "$OUT/"
+          fi
+          ls -la "$OUT"
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: simulator-tests-failure
+          path: ${{ runner.temp }}/failure-artifacts
+          if-no-files-found: warn
+          retention-days: 14
