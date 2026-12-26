@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import UIKit
 import Darwin
+import ShellCore
 
 /// What the terminal shows about permissions. It changes on the main thread; observe it to
 /// show that the agent is parked on a permission.
@@ -1893,7 +1894,8 @@ final class AgentEngine {
             let before = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
             do {
                 try FileManager.default.removeItem(at: url)
-                store.addDiff(sessionID, file: AgentPaths.relative(url), before: before, after: "")
+                store.addDiff(sessionID, file: AgentPaths.relative(url), diff: unifiedDiff(before, "", path: AgentPaths.relative(url)),
+                              stats: UnifiedDiff.stats(old: before, new: ""))
                 emit("session.diff", ["sessionID": sessionID, "diff": store.diffs(sessionID)])
                 return ToolOutcome(output: "Удалено: \(AgentPaths.relative(url))", metadata: nil, error: nil)
             } catch { return ToolOutcome(output: "", metadata: nil, error: shortError(error)) }
@@ -1983,10 +1985,12 @@ final class AgentEngine {
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try content.write(to: url, atomically: true, encoding: .utf8)
-            store.addDiff(sessionID, file: AgentPaths.relative(url), before: before, after: content)
+            let file = AgentPaths.relative(url)
+            let diff = unifiedDiff(before, content, path: file)
+            store.addDiff(sessionID, file: file, diff: diff, stats: UnifiedDiff.stats(old: before, new: content))
             emit("session.diff", ["sessionID": sessionID, "diff": store.diffs(sessionID)])
-            return ToolOutcome(output: "Записано \(content.utf8.count) байт в \(AgentPaths.relative(url))",
-                               metadata: ["diff": unifiedDiff(before, content, path: AgentPaths.relative(url))], error: nil)
+            return ToolOutcome(output: "Записано \(content.utf8.count) байт в \(file)",
+                               metadata: ["diff": diff], error: nil)
         } catch { return ToolOutcome(output: "", metadata: nil, error: shortError(error)) }
     }
 
@@ -2024,10 +2028,11 @@ final class AgentEngine {
         }
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)
-            store.addDiff(sessionID, file: AgentPaths.relative(url), before: before, after: text)
+            let file = AgentPaths.relative(url)
+            let diff = unifiedDiff(before, text, path: file)
+            store.addDiff(sessionID, file: file, diff: diff, stats: UnifiedDiff.stats(old: before, new: text))
             emit("session.diff", ["sessionID": sessionID, "diff": store.diffs(sessionID)])
-            return ToolOutcome(output: "Изменено: \(AgentPaths.relative(url))",
-                               metadata: ["diff": unifiedDiff(before, text, path: AgentPaths.relative(url))], error: nil)
+            return ToolOutcome(output: "Изменено: \(file)", metadata: ["diff": diff], error: nil)
         } catch { return ToolOutcome(output: "", metadata: nil, error: shortError(error)) }
     }
 
@@ -2272,14 +2277,8 @@ final class AgentEngine {
         }
     }
 
+    /// The real unified diff of an edit, bounded so the session file cannot grow without limit.
     private func unifiedDiff(_ before: String, _ after: String, path: String) -> String {
-        if before == after { return "" }
-        let a = before.split(separator: "\n", omittingEmptySubsequences: false)
-        let b = after.split(separator: "\n", omittingEmptySubsequences: false)
-        var out = "--- a/\(path)\n+++ b/\(path)\n@@ -1,\(a.count) +1,\(b.count) @@\n"
-        out += a.map { "-\($0)" }.joined(separator: "\n")
-        if !a.isEmpty { out += "\n" }
-        out += b.map { "+\($0)" }.joined(separator: "\n")
-        return String(out.prefix(120_000))
+        UnifiedDiff.capped(UnifiedDiff.make(old: before, new: after, path: path) ?? "", limit: 120_000)
     }
 }
