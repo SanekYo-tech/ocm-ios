@@ -272,10 +272,37 @@ final class GitTests: XCTestCase {
         XCTAssertEqual(clone.code, ShellExitCode.ok, clone.text)
         XCTAssertEqual(try contents("b.txt", in: third), "two\n")
 
-        // A clone with nothing new pushes nothing and still succeeds.
-        let idle = try await runGit("git push", cwd: second)
+        // With the tips equal there is nothing to send, and that is no error.
+        let idle = try await runGit("git push", cwd: first)
         XCTAssertEqual(idle.code, ShellExitCode.ok, idle.text)
         XCTAssertTrue(idle.text.contains("up-to-date"), idle.text)
+    }
+
+    /// A clone that has not seen the server's new commits is refused, in git's words; once it
+    /// has fetched them it is merely behind, and is refused again. Nothing reaches the server.
+    func testPushFromAStaleCloneIsRefused() async throws {
+        let (remote, first, second) = try await makeTwoClones()
+        try await commit("b.txt", "two\n", message: "second", in: first)
+        let push = try await runGit("git push", cwd: first)
+        XCTAssertEqual(push.code, ShellExitCode.ok, push.text)
+
+        let blind = try await runGit("git push", cwd: second)
+        XCTAssertNotEqual(blind.code, ShellExitCode.ok, blind.text)
+        XCTAssertTrue(blind.text.contains("fetch first"), blind.text)
+
+        let fetch = try await runGit("git fetch", cwd: second)
+        XCTAssertEqual(fetch.code, ShellExitCode.ok, fetch.text)
+        let behind = try await runGit("git push", cwd: second)
+        XCTAssertNotEqual(behind.code, ShellExitCode.ok, behind.text)
+        XCTAssertTrue(behind.text.contains("non-fast-forward"), behind.text)
+        XCTAssertTrue(behind.text.contains("behind its remote counterpart"), behind.text)
+
+        // The server kept the commit it was given.
+        let third = sandbox.url.appendingPathComponent("third", isDirectory: true)
+        let clone = try await runGit("git clone \(remote.path) \(third.path)", cwd: sandbox.url)
+        XCTAssertEqual(clone.code, ShellExitCode.ok, clone.text)
+        XCTAssertEqual(try contents("b.txt", in: third), "two\n")
+        XCTAssertEqual(try contents("a.txt", in: third), "one\n")
     }
 
     func testFetchMovesTheTrackingBranchAndPullFastForwards() async throws {
@@ -308,8 +335,10 @@ final class GitTests: XCTestCase {
         let ahead = try await runGit("git push", cwd: first)
         XCTAssertEqual(ahead.code, ShellExitCode.ok, ahead.text)
 
-        // The other clone pushes a history the server knows nothing about: refused, and
-        // the server keeps what it has.
+        // The other clone sees the server before pushing again, as anyone does after a
+        // refusal: now it pushes a history the server knows nothing about, and is refused.
+        let fetched = try await runGit("git fetch", cwd: second)
+        XCTAssertEqual(fetched.code, ShellExitCode.ok, fetched.text)
         let behind = try await runGit("git push", cwd: second)
         XCTAssertNotEqual(behind.code, ShellExitCode.ok, behind.text)
         XCTAssertTrue(behind.text.contains("non-fast-forward"), behind.text)

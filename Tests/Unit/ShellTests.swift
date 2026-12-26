@@ -114,17 +114,23 @@ final class ShellTests: XCTestCase {
     func testKillStopsARunningCommand() async throws {
         try sandbox.write("x\n", named: "follow.txt")
         let cwd = sandbox.path
+        // `tail -f` is followed by the shell itself (see `TailFollow`): its first output says
+        // that it runs.
+        let seen = ChunkBuffer()
         let job = Task.detached {
-            await ShellRunner.shared.run("tail -f follow.txt", cwd: cwd, timeout: 60, onOutput: nil)
+            await ShellRunner.shared.run("tail -f follow.txt", cwd: cwd, timeout: 60, onOutput: { seen.append($0) })
         }
-        try await waitUntil(timeout: 30, "tail -f starts") { OCMShellIsRunning() }
+        try await waitUntil(timeout: 30, "tail -f starts") { !seen.joined.isEmpty }
         try await Task.sleep(for: .milliseconds(500))
+        let stopped = Date()
         job.cancel()
-        // The signal that ends a thread outside any cancellation point comes 0.7 s after
-        // the stop; the bound leaves room for a slow simulator.
         let result = try await within(15, "the killed command returns") { await job.value }
         XCTAssertEqual(result.code, ShellExitCode.killed, result.output)
         XCTAssertTrue(result.killed)
+        // Really stopped, and promptly: the job is looked at four times a second. A command
+        // that had to be given up on says so instead of pretending it was interrupted.
+        XCTAssertFalse(result.abandoned, result.output)
+        XCTAssertLessThan(Date().timeIntervalSince(stopped), 3, result.output)
         XCTAssertTrue(result.output.contains(ShellNotice.killed), result.output)
     }
 
@@ -133,7 +139,26 @@ final class ShellTests: XCTestCase {
         let result = try await runShell("tail -f follow.txt", cwd: sandbox.path, timeout: 1, bound: 15)
         XCTAssertEqual(result.code, ShellExitCode.timeout, result.output)
         XCTAssertTrue(result.timedOut)
+        XCTAssertFalse(result.abandoned, result.output)
         XCTAssertTrue(result.output.contains(ShellNotice.timeout), result.output)
+    }
+
+    /// The last lines first, then whatever is appended while the command runs.
+    func testTailFollowShowsTheTailThenWhatIsAppended() async throws {
+        try sandbox.write("one\ntwo\n", named: "log.txt")
+        let cwd = sandbox.path
+        _ = Task.detached {
+            try? await Task.sleep(for: .milliseconds(600))
+            if let handle = FileManager.default.fileHandle(forWritingAtPath: cwd + "/log.txt") {
+                defer { try? handle.close() }
+                _ = handle.seekToEndOfFile()
+                handle.write(Data("three\n".utf8))
+            }
+        }
+        let result = try await runShell("tail -n 1 -f log.txt", cwd: cwd, timeout: 2, bound: 10)
+        XCTAssertEqual(result.code, ShellExitCode.timeout, result.output)
+        XCTAssertFalse(result.abandoned, result.output)
+        XCTAssertTrue(result.output.hasPrefix("two\nthree\n"), result.output)
     }
 
     /// The console runs one job at a time; a waiting job whose caller gives up is
