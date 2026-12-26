@@ -165,15 +165,43 @@ jobs:
             CODE_SIGNING_REQUIRED=NO
             TEST_RUNNER_OCM_NETWORK_TESTS=1
           )
-          status=0
           if command -v xcbeautify >/dev/null 2>&1; then
-            "${args[@]}" 2>&1 | tee "$LOG" | xcbeautify || status=$?
+            "${args[@]}" 2>&1 | tee "$LOG" | xcbeautify &
           else
-            "${args[@]}" 2>&1 | tee "$LOG" || status=$?
+            "${args[@]}" 2>&1 | tee "$LOG" &
           fi
+          runner=$!
+          # The suite normally ends within two minutes. If the host app is still alive long
+          # after that, something hangs: record where its threads are stuck, once.
+          sampled=0
+          started=$SECONDS
+          while kill -0 "$runner" 2>/dev/null; do
+            sleep 10
+            if [ "$sampled" -eq 0 ] && [ $((SECONDS - started)) -gt 150 ] && pgrep -x "$SCHEME" >/dev/null 2>&1; then
+              sample "$SCHEME" 5 -file "$RUNNER_TEMP/sample.txt" >/dev/null 2>&1 || true
+              sampled=1
+            fi
+          done
+          status=0
+          wait "$runner" || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
           # Leave the step failing so the artifacts below are collected.
           exit "$status"
+
+      - name: Collect simulator logs
+        if: always()
+        run: |
+          set -u
+          UDID="${{ steps.simulator.outputs.UDID }}"
+          OUT="$RUNNER_TEMP/simulator.log"
+          if [ -z "$UDID" ]; then
+            echo "no simulator was picked" > "$OUT"
+            exit 0
+          fi
+          # Everything the host app logged: os_log, NSLog and the diagnostics of the shims.
+          xcrun simctl spawn "$UDID" log show --last 60m --info --debug \
+            --predicate "process == \"$SCHEME\"" --style compact > "$OUT" 2>&1 || true
+          wc -l "$OUT"
 
       - name: Job summary
         if: always()
@@ -233,12 +261,13 @@ jobs:
           OUT="$RUNNER_TEMP/failure-artifacts"
           rm -rf "$OUT"
           mkdir -p "$OUT"
-          if [ -d "$RUNNER_TEMP/tests.xcresult" ]; then
-            ditto -c -k --keepParent "$RUNNER_TEMP/tests.xcresult" "$OUT/tests.xcresult.zip"
-          fi
-          if [ -f "$RUNNER_TEMP/xcodebuild-test.log" ]; then
-            cp "$RUNNER_TEMP/xcodebuild-test.log" "$OUT/"
-          fi
+          # The raw log, the simulator's own log and the thread sample of a hang. The result
+          # bundle is left out on purpose: it is over 100 MB and says nothing these do not.
+          for file in xcodebuild-test.log simulator.log sample.txt; do
+            if [ -f "$RUNNER_TEMP/$file" ]; then
+              cp "$RUNNER_TEMP/$file" "$OUT/"
+            fi
+          done
           ls -la "$OUT"
 
       - name: Upload failure artifacts

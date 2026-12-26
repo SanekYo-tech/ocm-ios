@@ -780,7 +780,9 @@ static NSString *loadPython(void) {
         return @"python3: framework не найден в бандле";
     }
 
+    OCMLog(@"python", [NSString stringWithFormat:@"loading runtime: %@", path]);
     gHandle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+    if (gHandle) OCMLog(@"python", @"runtime loaded");
     if (!gHandle) {
         const char *err = dlerror();
         OCMLog(@"python", [NSString stringWithFormat:@"runtime failed to load from %@: %s",
@@ -872,7 +874,9 @@ static NSString *initializePython(void) {
     pSetHome(whome);
     if (pSetProgram) pSetProgram(wprog);
 
+    OCMLog(@"python", [NSString stringWithFormat:@"initialising CPython (home %@, path %@)", home, lib]);
     pInitEx(0);
+    OCMLog(@"python", @"CPython initialised");
     if (!pIsInit()) {
         gLoadError = @"python3: Py_InitializeEx завершился неудачно";
         OCMLog(@"python", [NSString stringWithFormat:@"interpreter not started: %@", gLoadError]);
@@ -1153,10 +1157,12 @@ static void *interpreterMain(void *argument) {
         pthread_mutex_unlock(&gJobMutex);
         @autoreleasepool {
             int code = 1;
+            OCMLog(@"python", [NSString stringWithFormat:@"job started: %@", OCMLogClip(job.command, 200)]);
             NSString *result = runJob(job.command, job.cwd, &code);
             job.result = result ?: @"";
             job.exitCode = code;
             gExit = code;
+            OCMLog(@"python", [NSString stringWithFormat:@"job finished with code %d", code]);
         }
         dispatch_semaphore_signal(job.done);
     }

@@ -165,11 +165,25 @@ func prepareShell() {
     OCMShellInit(AgentPaths.workspace.path)
 }
 
-/// Runs one script through the runner with a hard bound.
+/// Runs one script through the runner with a hard bound. A command that never ends leaves
+/// the console busy for the rest of the process ("the previous command is still terminating"),
+/// so from then on the shell tests skip instead of failing one after another.
 func runShell(_ command: String, cwd: String, timeout: TimeInterval = 30, bound: TimeInterval = 60,
               onOutput: (@Sendable (String) -> Void)? = nil) async throws -> ShellResult {
-    try await within(bound, command) {
-        await ShellRunner.shared.run(command, cwd: cwd, timeout: timeout, onOutput: onOutput)
+    try RuntimeHealth.checkShell()
+    do {
+        let result = try await within(bound, command) {
+            await ShellRunner.shared.run(command, cwd: cwd, timeout: timeout, onOutput: onOutput)
+        }
+        if result.output.contains("the previous command is still terminating") {
+            RuntimeHealth.noteShellFailure("a command never terminated; the console reports it is still busy")
+        }
+        return result
+    } catch {
+        if let deadline = error as? TestDeadline, case .exceeded(let what) = deadline {
+            RuntimeHealth.noteShellFailure(what)
+        }
+        throw error
     }
 }
 
@@ -199,10 +213,29 @@ struct CommandOutput {
 }
 
 /// Runs `python3 ...` through the shim, off the main thread and with a bound.
-func runPython(_ command: String, cwd: URL, bound: TimeInterval = 120) async throws -> CommandOutput {
-    try await withinSync(bound, command) {
-        let text = OCMPythonRun(command, cwd.path)
-        return CommandOutput(text: text, code: OCMPythonLastExit())
+/// The interpreter is shared by the whole process: once it failed to answer, every later
+/// Python test skips at once instead of waiting out a timeout of its own.
+func runPython(_ command: String, cwd: URL, bound: TimeInterval = 30) async throws -> CommandOutput {
+    try RuntimeHealth.checkPython()
+    do {
+        return try await withinSync(bound, command) {
+            let text = OCMPythonRun(command, cwd.path)
+            return CommandOutput(text: text, code: OCMPythonLastExit())
+        }
+    } catch {
+        RuntimeHealth.recordPythonError(error)
+        throw error
+    }
+}
+
+/// Runs one blocking Python call that is not a command (availability probe).
+func probePython(_ what: String, bound: TimeInterval = 30, _ work: @escaping () throws -> Bool) async throws -> Bool {
+    try RuntimeHealth.checkPython()
+    do {
+        return try await withinSync(bound, what, work)
+    } catch {
+        RuntimeHealth.recordPythonError(error)
+        throw error
     }
 }
 
@@ -231,36 +264,68 @@ enum NetworkGate {
     }
 }
 
-/// The embedded interpreter is shared by the whole process, and the first run pays
-/// for its start-up. It is probed once per process; when the probe fails, the
-/// failure is remembered so the other tests skip at once instead of each waiting
-/// out a timeout of their own.
+/// Process-wide memory of a runtime that stopped answering. The interpreter and the shell
+/// console are singletons: once one of them hangs, every later test against it would only
+/// wait out a timeout of its own, so those tests skip at once instead.
+enum RuntimeHealth {
+    private static let lock = NSLock()
+    private static var pythonFailure: String?
+    private static var shellFailure: String?
+
+    static func notePythonFailure(_ message: String) {
+        lock.lock()
+        if pythonFailure == nil { pythonFailure = message }
+        lock.unlock()
+    }
+
+    /// `nil` for a skip (the test chose not to run): only real failures are remembered.
+    static func recordPythonError(_ error: Error) {
+        guard !(error is XCTSkip) else { return }
+        notePythonFailure("\(error)")
+    }
+
+    static func checkPython() throws {
+        lock.lock()
+        let failure = pythonFailure
+        lock.unlock()
+        if let failure {
+            throw XCTSkip("the embedded interpreter stopped answering earlier in this run: \(failure)")
+        }
+    }
+
+    static func noteShellFailure(_ message: String) {
+        lock.lock()
+        if shellFailure == nil { shellFailure = message }
+        lock.unlock()
+    }
+
+    static func checkShell() throws {
+        lock.lock()
+        let failure = shellFailure
+        lock.unlock()
+        if let failure {
+            throw XCTSkip("the shell console is stuck since earlier in this run: \(failure)")
+        }
+    }
+}
+
+/// Pays the interpreter's start-up once per process. A probe that fails or hangs marks the
+/// runtime for the whole run (`RuntimeHealth`), so the other tests skip at once.
 enum PythonRuntime {
     private static let lock = NSLock()
     private static var ready = false
-    private static var failure: String?
 
     static func warmUp(in directory: URL) async throws {
+        try RuntimeHealth.checkPython()
         lock.lock()
         let known = ready
-        let failureText = failure
         lock.unlock()
-        if let failureText {
-            throw XCTSkip("the embedded interpreter did not start earlier in this run: \(failureText)")
-        }
         if known { return }
-        do {
-            // Only the status matters here; the tests below assert the exact output.
-            let probe = try await runPython("python3 -c \"print(1)\"", cwd: directory, bound: 240)
-            guard probe.code == ShellExitCode.ok else {
-                throw TestDeadline.exceeded(
-                    "python3 -c \"print(1)\" answered with status \(probe.code): \(probe.text)")
-            }
-        } catch {
-            lock.lock()
-            failure = "\(error)"
-            lock.unlock()
-            throw error
+        let probe = try await runPython("python3 -c \"print(1)\"", cwd: directory, bound: 30)
+        guard probe.code == ShellExitCode.ok else {
+            let message = "python3 -c \"print(1)\" answered with status \(probe.code): \(probe.text)"
+            RuntimeHealth.notePythonFailure(message)
+            throw TestDeadline.exceeded(message)
         }
         lock.lock()
         ready = true

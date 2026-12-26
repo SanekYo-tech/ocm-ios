@@ -567,19 +567,26 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         thread_stdout = outputStream;
         thread_stderr = errorStream;
 
+        // ios_system keeps the root thread of a command joinable when the session had no previous
+        // one ("will be joined later") and detaches it otherwise. It is joined after the wait.
+        pthread_t previousRoot = ios_getLastThreadId();
         systemResult = ios_system(command.UTF8String ?: "");
+        pthread_t root = ios_getLastThreadId();
+        BOOL rootIsJoinable = (root != previousRoot && root != 0 && root != (pthread_t)-1);
 
-        // `joinMainThread` is off: ios_system returns at once. The command is the thread registered
-        // for the forked pid; a pipe registers the stage it started as the session's last thread.
-        // Both are watched here, on the thread that owns the session, which is the only one
-        // `ios_kill` can act from.
+        // `joinMainThread` is off, so ios_system returns at once. Completion follows the contract
+        // of ios_waitpid (libc_replacement.c): ios_getThreadId is -1 until the thread starts,
+        // positive while it runs and 0 once it has finished. The session's "last thread" is not
+        // part of the test: it is cleared by the command thread in its own session, which may be
+        // a copy of this one, so waiting for it to become 0 can wait forever.
+        // This is the thread that owns the session: the only one `ios_kill` can act from.
         for (;;) {
-            pthread_t lastThread = ios_getLastThreadId();
-            if (ios_getThreadId(pid) == 0 && lastThread == 0) break;
+            pthread_t running = ios_getThreadId(pid);
+            if (running == 0) break;
             if (shouldKill != nil && shouldKill()) {
                 if (killStartedAt == nil) killStartedAt = [NSDate date];
                 ios_kill();
-                if (lastThread != 0) pthread_cancel(lastThread);
+                if ((intptr_t)running > 0) pthread_cancel(running);
             }
             if (killStartedAt != nil && -[killStartedAt timeIntervalSinceNow] > kOCMKillGrace) {
                 OCMLog(@"shell", [NSString stringWithFormat:@"kill grace of %.0f s expired, giving up on: %@",
@@ -591,6 +598,10 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         }
 
         if (killStartedAt != nil) killed = YES;
+        if (rootIsJoinable && !abandoned) {
+            // The thread registered for the pid has returned; joining frees its stack.
+            pthread_join(root, NULL);
+        }
         if (abandoned) {
             if (ios_getThreadId(pid) == (pthread_t)-1) {
                 // It never started, so nothing will release the pid or the lock ios_fork left held:

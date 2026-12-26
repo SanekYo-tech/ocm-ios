@@ -88,13 +88,18 @@ final class PythonTests: XCTestCase {
         try await PythonRuntime.warmUp(in: sandbox.url)
         let cwd = sandbox.path
         let started = Date()
-        let out = try await withinSync(15, "python3 cancel") {
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) { OCMPythonCancel() }
-            let text = OCMPythonRun("python3 -c \"while True: pass\"", cwd)
-            return CommandOutput(text: text, code: OCMPythonLastExit())
+        do {
+            let out = try await withinSync(15, "python3 cancel") {
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) { OCMPythonCancel() }
+                let text = OCMPythonRun("python3 -c \"while True: pass\"", cwd)
+                return CommandOutput(text: text, code: OCMPythonLastExit())
+            }
+            XCTAssertLessThan(Date().timeIntervalSince(started), 10, "a cancelled script must stop promptly")
+            XCTAssertEqual(out.code, ShellExitCode.killed, out.text)
+        } catch {
+            RuntimeHealth.recordPythonError(error)
+            throw error
         }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 10, "a cancelled script must stop promptly")
-        XCTAssertEqual(out.code, ShellExitCode.killed, out.text)
     }
 
     /// `ssl` is a binary module that only exists as a device slice: the import must
@@ -122,7 +127,7 @@ final class PythonTests: XCTestCase {
         XCTAssertFalse(OCMPythonIsCommand("git status"))
         XCTAssertFalse(OCMPythonIsCommand("pythonic"))
 
-        let available = try await withinSync(240, "OCMPythonAvailable") { OCMPythonAvailable() }
+        let available = try await probePython("OCMPythonAvailable") { OCMPythonAvailable() }
         XCTAssertTrue(available)
     }
 }
