@@ -406,6 +406,15 @@ static BOOL BoringParseHead(NSData *head, NSInteger *code, NSString **statusText
 
 #pragma mark - Request
 
+/// YES for an IPv4 or IPv6 literal: SNI carries host names only.
+static BOOL BoringIsAddress(NSString *host) {
+    if (host.length == 0) return NO;
+    struct in_addr v4;
+    struct in6_addr v6;
+    return inet_pton(AF_INET, host.UTF8String, &v4) == 1 ||
+           inet_pton(AF_INET6, host.UTF8String, &v6) == 1;
+}
+
 NSString *BoringHTTPRequestHead(NSString *host,
                                  NSString *path,
                                  NSDictionary<NSString *, NSString *> *headers,
@@ -512,7 +521,9 @@ NSData * _Nullable BoringHTTPPostToPort(UInt16 port,
         if (!ownsSocket) failure = BoringError(BoringHTTPErrorCodeInternal, @"Не удалось подключить сокет", nil);
     }
     if (!failure) {
-        SSL_set_tlsext_host_name(ssl, host.UTF8String);
+        // A server name is a host name, not an address: Bun leaves the extension out for
+        // an address, and so does the handshake the free gateway expects.
+        if (!BoringIsAddress(host)) SSL_set_tlsext_host_name(ssl, host.UTF8String);
         SSL_set_tlsext_status_type(ssl, TLSEXT_STATUSTYPE_ocsp);
         // Bun's client offers HTTP/1.1 alone. A server that is offered "h2" first selects it,
         // and closes the connection as soon as an HTTP/1.1 request arrives instead of an

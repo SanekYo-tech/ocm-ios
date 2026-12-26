@@ -912,7 +912,7 @@ final class ZenClient {
             .object([("role", .string("system")), ("content", .string(FreeAgentProfile.shared.system(model: model)))])
         ]
         return ZenWire.chatCompletions(model: model, messages: system + question,
-                                       tools: FreeAgentProfile.shared.tools(readOnly: true), maxOutputTokens: 100)
+                                       tools: FreeAgentProfile.shared.tools(readOnly: false), maxOutputTokens: 100)
     }
 
     /// The probes as text, a paragraph per gateway, for the settings screen.

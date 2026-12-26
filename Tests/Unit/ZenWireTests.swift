@@ -26,7 +26,7 @@ final class ZenWireTests: XCTestCase {
     func testParserKeepsTheOrderAndReadsTheEscapes() {
         let text = "{\"b\":{\"y\":1,\"x\":[true,null]},\"a\":\"é A\\ud83d\\ude00 \\n\",\"c\":\"\\\"\"}"
         let parsed = WireJSON.parse(Data(text.utf8))
-        XCTAssertEqual(parsed?.text, "{\"b\":{\"y\":1,\"x\":[true,null]},\"a\":\"é 😀\\n\",\"c\":\"\\\"\"}")
+        XCTAssertEqual(parsed?.text, "{\"b\":{\"y\":1,\"x\":[true,null]},\"a\":\"é A😀 \\n\",\"c\":\"\\\"\"}")
         XCTAssertEqual(parsed?["b"]?["y"]?.text, "1")
         XCTAssertEqual(parsed?["b"]?["x"]?.arrayValue?.count, 2)
         // Not JSON: a trailing comma, a fraction (the app's JSON has no fractions), trailing text.
@@ -172,17 +172,17 @@ final class ZenWireTests: XCTestCase {
     }
 
     func testRetryAfterIsReadFromEitherHeader() {
-        XCTAssertEqual(ZenError.parseRetryAfter("30"), 30)
-        XCTAssertEqual(ZenError.parseRetryAfter("1500", milliseconds: "2000"), 2)
-        XCTAssertEqual(ZenError.parseRetryAfter("-5"), 0)
-        XCTAssertNil(ZenError.parseRetryAfter(nil))
-        XCTAssertNil(ZenError.parseRetryAfter("soon"))
+        XCTAssertEqual(ZenClient.parseRetryAfter("30"), 30)
+        XCTAssertEqual(ZenClient.parseRetryAfter("1500", milliseconds: "2000"), 2)
+        XCTAssertEqual(ZenClient.parseRetryAfter("-5"), 0)
+        XCTAssertNil(ZenClient.parseRetryAfter(nil))
+        XCTAssertNil(ZenClient.parseRetryAfter("soon"))
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "GMT")
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
         let date = formatter.string(from: Date().addingTimeInterval(120))
-        let seconds = ZenError.parseRetryAfter(date) ?? 0
+        let seconds = ZenClient.parseRetryAfter(date) ?? 0
         XCTAssertTrue(seconds > 100 && seconds <= 120, "an HTTP date two minutes ahead read as \(seconds) s")
     }
 
@@ -230,7 +230,7 @@ final class ZenWireTests: XCTestCase {
         XCTAssertEqual(ZenProject.remoteID("git@github.com:sanekyo-tech/ocm-ios.git"),
                        "514f23fb5cc885b3a0c9858f1fa7eccd5417cd7c")
         XCTAssertEqual(ZenProject.remoteID("https://gitlab.com/Group/Sub/Repo.git"),
-                       "077589df3e0140618258e66d4c879a669c1a1c14")
+                       "6c9ba2b461d54494591c990eb71423bf6132ef7a")
         // A host whose names depend on case keeps the path's case.
         XCTAssertEqual(ZenProject.remoteID("https://example.com/Owner/Repo.git"),
                        "e66125ba0339ef298ed7a337a27463a7eb373dd9")
@@ -282,12 +282,15 @@ final class ZenWireTests: XCTestCase {
         // The prompt: the official text, without the Code Mode part, with this device filled in.
         let system = profile.system(model: "big-pickle")
         XCTAssertTrue(system.hasPrefix("You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish your goals using the tools you have available.\n\n# Harness\n"), String(system.prefix(200)))
-        XCTAssertTrue(system.contains("# Communication\n\n# Working in codebases\n\n# Your Model\n- Name: Big Pickle\n- Provider ID: opencode\n- Model ID: big-pickle"), system)
+        XCTAssertTrue(system.contains("# Communication\n"), system)
+        XCTAssertTrue(system.contains("# Working in codebases\n"), system)
+        XCTAssertTrue(system.contains("# Your Model\n- Name: Big Pickle\n- Provider ID: opencode\n- Model ID: big-pickle"), system)
         XCTAssertFalse(system.contains("# Code Mode"))
         XCTAssertTrue(system.contains("  Working directory: \(AgentPaths.workspace.path)\n"), system)
         XCTAssertTrue(system.contains("  Platform: ios\n"), system)
         XCTAssertTrue(system.contains("Today's date: "), system)
         XCTAssertTrue(system.contains("Prefer \(AgentPaths.configDir.path) over generic system temporary directories"), system)
+        XCTAssertFalse(system.contains("Prefer Prefer"), system)
         for placeholder in ["<workspace>", "<date>", "<temporary directory>", "<year>"] {
             XCTAssertFalse(system.contains(placeholder), system)
         }

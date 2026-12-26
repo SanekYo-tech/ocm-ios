@@ -45,7 +45,7 @@ struct FreeAgentProfile {
         text = replaceLine(in: text, prefix: "Platform: ", value: "ios")
         text = replaceLine(in: text, prefix: "Today's date: ", value: Self.dateText())
         text = replaceLine(in: text, prefix: "Prefer ",
-                           value: "Prefer \(AgentPaths.configDir.path) over generic system temporary directories such as /tmp; it is pre-created and approved for external access.")
+                           value: "\(AgentPaths.configDir.path) over generic system temporary directories such as /tmp; it is pre-created and approved for external access.")
         if let rules = Self.workspaceRules() {
             // After `# Your Model`, where the client puts the instructions: the model's name
             // is spliced in first, the rules follow it, the rest after them.
