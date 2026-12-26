@@ -3,8 +3,8 @@ import XCTest
 @testable import OpenCodeMobile
 
 /// Where a command that does not end gets stuck, told apart in three steps: the C library call
-/// every BSD command makes first, a command ios_system runs itself, and one from a command
-/// framework. The class name sorts before the others, so it runs on a fresh process.
+/// every BSD command makes first, and one command from each of the two command libraries.
+/// The class name sorts before the others, so it runs on a fresh process.
 final class ConsoleProbesTests: XCTestCase {
     private var sandbox: TestSandbox!
 
@@ -26,12 +26,16 @@ final class ConsoleProbesTests: XCTestCase {
         XCTAssertTrue(answered, "setlocale(LC_CTYPE, \"\") returned NULL")
     }
 
-    /// `cd` is implemented inside ios_system itself: no command framework is loaded for it.
-    func testSelfCommandEnds() async throws {
-        let result = try await runRaw("cd .", stopAfter: 5, bound: 20)
-        noteIfStuck(result, "cd .")
-        XCTAssertEqual(result.exitCode, ShellExitCode.ok, describe(result, "cd ."))
-        XCTAssertFalse(result.abandoned, describe(result, "cd ."))
+    /// `ls` comes from files.framework and `cat` from text.framework: both are command
+    /// libraries that ios_system loads at run time, like most of the Unix commands.
+    /// (`cd` is no probe for that: ios_system runs it through its `dash` shell, which is not
+    /// embedded -- the Swift builtins handle `cd` instead.)
+    func testFilesCommandEnds() async throws {
+        try sandbox.write("hello\n", named: "probe.txt")
+        let result = try await runRaw("ls", stopAfter: 5, bound: 20)
+        noteIfStuck(result, "ls")
+        XCTAssertEqual(result.exitCode, ShellExitCode.ok, describe(result, "ls"))
+        XCTAssertTrue(String(decoding: result.bytes, as: UTF8.self).contains("probe.txt"), describe(result, "ls"))
     }
 
     /// `cat` comes from text.framework, like most of the Unix commands.
