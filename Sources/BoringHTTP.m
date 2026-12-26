@@ -458,7 +458,10 @@ NSData * _Nullable BoringHTTPPost(NSString *host,
     if (!failure) {
         SSL_set_tlsext_host_name(ssl, host.UTF8String);
         SSL_set_tlsext_status_type(ssl, TLSEXT_STATUSTYPE_ocsp);
-        static const unsigned char alpn[] = { 2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+        // Bun's client offers HTTP/1.1 alone. A server that is offered "h2" first selects it,
+        // and closes the connection as soon as an HTTP/1.1 request arrives instead of an
+        // HTTP/2 preface -- which is what happened to every h2-capable host.
+        static const unsigned char alpn[] = { 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
         SSL_set_alpn_protos(ssl, alpn, sizeof(alpn));
 
         ERR_clear_error();
