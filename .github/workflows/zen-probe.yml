@@ -1,0 +1,152 @@
+name: Zen gateway probe
+
+# Asks the free OpenCode gateway from this runner's network, several ways, and captures what
+# the official client sends. The captures are the reference the app's request is held against;
+# the answers tell what the gateway keys its free allowance on. Nothing here is a test: the
+# job passes whatever the gateway answers, and the answers are in the log and the artifacts.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['probe/**']
+    paths:
+      - '.github/workflows/zen-probe.yml'
+      - 'scripts/zen_probe/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zen-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OPENCODE_VERSION: "2.6.7"
+      # The release build of the CLI names itself this way in its User-Agent.
+      OPENCODE_CLIENT: cli
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          lfs: false
+
+      - name: This runner's network, as the gateway sees it
+        run: |
+          set -u
+          curl -fsS -m 20 https://api.ipify.org || echo "(address unknown)"
+          echo
+
+      - name: Requests over Python's TLS stack
+        run: |
+          set -u
+          python3 scripts/zen_probe/probe.py bare
+          sleep 2
+          python3 scripts/zen_probe/probe.py official
+
+      - name: Download the official client
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/opencode.zip" \
+            "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.zip"
+          unzip -q "$RUNNER_TEMP/opencode.zip" -d "$RUNNER_TEMP/opencode-bin"
+          chmod +x "$RUNNER_TEMP/opencode-bin/opencode"
+          "$RUNNER_TEMP/opencode-bin/opencode" --version
+
+      - name: Capture the official client's request and TLS handshake
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/probe"
+          rm -rf "$W"
+          mkdir -p "$W/home" "$W/wd" "$W/cfg" "$W/xdg-data" "$W/xdg-state" "$W/xdg-cache" "$W/out"
+          # A home, a config and a data directory of its own: an empty profile, nobody signed in,
+          # so the anonymous bearer is used, exactly as the app uses it.
+          run_client() {
+            (cd "$W/wd" && env -i HOME="$W/home" PATH="$PATH" \
+              XDG_DATA_HOME="$W/xdg-data" XDG_STATE_HOME="$W/xdg-state" XDG_CACHE_HOME="$W/xdg-cache" \
+              XDG_CONFIG_HOME="$W/cfg" OPENCODE_CONFIG_DIR="$W/cfg" OPENCODE_DISABLE_AUTOUPDATE=1 \
+              "$RUNNER_TEMP/opencode-bin/opencode" "$@" 2>&1 || true)
+          }
+          printf '%s\n' '{"providers":{"opencode":{"settings":{"baseURL":"http://127.0.0.1:18080/inference/openai/v1"}}}}' > "$W/cfg/opencode.json"
+          python3 scripts/zen_probe/capture_server.py 18080 "$W/out/capture-http.jsonl" &
+          server=$!
+          sleep 2
+          run_client run --standalone --archived --format json -m opencode/big-pickle "Reply with the single word: pong" | tail -n 2
+          sleep 1
+          kill "$server" 2>/dev/null || true
+          # The TLS ClientHello: a listener that only listens, on an https:// base URL.
+          printf '%s\n' '{"providers":{"opencode":{"settings":{"baseURL":"https://127.0.0.1:18443/inference/openai/v1"}}}}' > "$W/cfg/opencode.json"
+          python3 scripts/zen_probe/capture_server.py 18443 "$W/out/capture-tls.jsonl" tls &
+          server=$!
+          sleep 2
+          run_client run --standalone --archived --format json -m opencode/big-pickle "ping" | tail -n 1
+          sleep 2
+          kill "$server" 2>/dev/null || true
+          # The first captured chat request, as one file the app's tests are held against.
+          python3 - "$W/out/capture-http.jsonl" "$W/out/official-request.json" <<'PY'
+          import json, sys
+          for line in open(sys.argv[1], encoding="utf-8"):
+            entry = json.loads(line)
+            if entry.get("kind") == "request" and entry["line"].startswith("POST"):
+                json.dump({"line": entry["line"], "headers": entry["headers"], "body": entry["body"]},
+                          open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+                break
+          PY
+          ls -la "$W/out"
+
+      - name: What the official client sends
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/probe/out/official-request.json" <<'PY'
+          import json, re, sys
+          captured = json.load(open(sys.argv[1], encoding="utf-8"))
+          print("request line:", captured["line"])
+          print("header order:", " | ".join(name for name, _ in captured["headers"]))
+          for name, value in captured["headers"]:
+              if name.lower() in ("user-agent", "x-opencode-client", "x-opencode-project", "accept", "accept-encoding", "connection"):
+                  print("  %s: %s" % (name, value))
+          body = json.loads(captured["body"])
+          print("body key order:", ", ".join(body.keys()))
+          print("tools:", ", ".join(t["function"]["name"] for t in body.get("tools", [])))
+          for tool in body.get("tools", []):
+              print("  %s %s" % (tool["function"]["name"], json.dumps(tool["function"]["parameters"], ensure_ascii=False)))
+          system = body["messages"][0]["content"]
+          print("system prompt: %d chars, headings %s" % (len(system), re.findall(r"^#+ .*$", system, re.M)))
+          print("-" * 60)
+          print(system)
+          print("-" * 60)
+          for message in body["messages"][1:]:
+              print(message)
+          PY
+          python3 scripts/zen_probe/clienthello_dump.py "$RUNNER_TEMP/probe/out/capture-tls.jsonl"
+
+      - name: The official client itself, against the gateway
+        run: |
+          set -u
+          W="$RUNNER_TEMP/probe"
+          rm -f "$W/cfg/opencode.json"
+          (cd "$W/wd" && env -i HOME="$W/home" PATH="$PATH" \
+            XDG_DATA_HOME="$W/xdg-data" XDG_STATE_HOME="$W/xdg-state" XDG_CACHE_HOME="$W/xdg-cache" \
+            XDG_CONFIG_HOME="$W/cfg" OPENCODE_CONFIG_DIR="$W/cfg" OPENCODE_DISABLE_AUTOUPDATE=1 \
+            "$RUNNER_TEMP/opencode-bin/opencode" run --standalone --archived --format json \
+            -m opencode/big-pickle "Reply with the single word: pong" 2>&1 || true) | tail -n 4
+
+      - name: The captured request over Python's TLS stack
+        run: |
+          set -u
+          sleep 2
+          python3 scripts/zen_probe/probe.py replay "$RUNNER_TEMP/probe/out/official-request.json"
+
+      - name: Keep the captures
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: official-client-captures
+          path: ${{ runner.temp }}/probe/out
+          if-no-files-found: warn
+          retention-days: 30
