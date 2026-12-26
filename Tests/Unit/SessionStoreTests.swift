@@ -340,14 +340,14 @@ final class SessionStoreTests: XCTestCase {
         let migrated = directory.appendingPathComponent("sessions.json.migrated-v1")
 
         let store = AgentStore(directory: directory)
-        XCTAssertEqual(sessionIDs(store), ["ses_one0001"], "what could be read is in memory all the same")
+        XCTAssertEqual(sessionIDs(store), ["ses_one0001", "ses_two0002"], "what could be read is in memory all the same")
         XCTAssertTrue(exists(legacy), "nothing was written, so the old file stays")
         store.saveNow()
         XCTAssertTrue(exists(legacy), "a failed write leaves the old file in place")
         XCTAssertFalse(exists(index()), "and writes no index, so the next launch converts again")
         XCTAssertFalse(exists(migrated))
 
-        XCTAssertEqual(sessionIDs(AgentStore(directory: directory)), ["ses_one0001"])
+        XCTAssertEqual(sessionIDs(AgentStore(directory: directory)), ["ses_one0001", "ses_two0002"])
 
         try FileManager.default.removeItem(at: blocker)
         store.saveNow()
@@ -356,7 +356,7 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: migrated), data)
         XCTAssertTrue(exists(index()))
         XCTAssertTrue(exists(file("ses_one0001")))
-        XCTAssertEqual(sessionIDs(AgentStore(directory: directory)), ["ses_one0001"])
+        XCTAssertEqual(sessionIDs(AgentStore(directory: directory)), ["ses_one0001", "ses_two0002"])
     }
 
     func testAFormatOneFileThatIsNotOursIsMovedAside() throws {
