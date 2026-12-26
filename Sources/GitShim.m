@@ -870,7 +870,7 @@ static void runPull(git_repository *repo, NSArray<NSString *> *args, NSMutableSt
     }
     if (git_repository_state(repo) != GIT_REPOSITORY_STATE_NONE) {
         // git2/repository.h: GIT_EXTERN(int) git_repository_state(git_repository *repo);
-        fail(out, @"You have not concluded your merge (MERGE_HEAD exists) or another operation is still in progress; finish it on another machine before pulling");
+        fail(out, [NSString stringWithFormat:@"You have not concluded your merge (MERGE_HEAD exists) or another operation is still in progress (repository state %d); finish it on another machine before pulling", git_repository_state(repo)]);
         git_remote_free(remote);
         if (branch) git_reference_free(branch);
         return;
@@ -1102,6 +1102,7 @@ static void runPush(git_repository *repo, NSArray<NSString *> *args, NSMutableSt
             // Refused here, before anything was sent: the remote has commits this copy lacks.
             [out appendFormat:@"To %@\n ! [rejected]        %@ -> %@ (non-fast-forward)\n", url, branchName, branchName];
             errorLine(out, [NSString stringWithFormat:@"failed to push some refs to '%@'", url]);
+            [out appendFormat:@"hint: %@\n", lastGitError()];
             [out appendString:@"hint: the remote branch has commits this copy does not have; fetch first, and if the histories have diverged reconcile them on another machine (rebase is not supported on iOS)\n"];
         } else if (rc != 0) {
             transferFailed(@"push", rc, transfer, url);

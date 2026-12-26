@@ -229,11 +229,34 @@ final class GitTests: XCTestCase {
         try String(contentsOf: repository.appendingPathComponent(file), encoding: .utf8)
     }
 
+    /// What the repositories look like, for the message of a failed assertion: branch, tips,
+    /// history and the files in `.git` that tell of an operation in progress.
+    private func diagnose(_ repos: [URL]) async -> String {
+        var lines: [String] = []
+        for repo in repos {
+            var parts: [String] = [repo.lastPathComponent]
+            for command in ["git status", "git rev-parse HEAD", "git rev-parse origin/master", "git log --oneline"] {
+                if let out = try? await runGit(command, cwd: repo) {
+                    parts.append("\(command): \(out.text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " | "))")
+                }
+            }
+            let dotGit = repo.appendingPathComponent(".git")
+            if let names = try? FileManager.default.contentsOfDirectory(atPath: dotGit.path) {
+                parts.append(".git: " + names.sorted().joined(separator: ","))
+            } else {
+                parts.append(".git: (not a directory)")
+            }
+            lines.append(parts.joined(separator: "\n    "))
+        }
+        return "\n--- repositories ---\n" + lines.joined(separator: "\n")
+    }
+
     func testPushCarriesACommitToTheServer() async throws {
         let (remote, first, second) = try await makeTwoClones()
         try await commit("b.txt", "two\n", message: "second", in: first)
         let push = try await runGit("git push", cwd: first)
-        XCTAssertEqual(push.code, ShellExitCode.ok, push.text)
+        let context = push.code == ShellExitCode.ok ? "" : await diagnose([first, remote])
+        XCTAssertEqual(push.code, ShellExitCode.ok, push.text + context)
         XCTAssertTrue(push.text.contains("master -> master"), push.text)
 
         // The server has the commit: a clone made now starts from it.
@@ -261,7 +284,8 @@ final class GitTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: second.appendingPathComponent("b.txt").path))
 
         let pull = try await runGit("git pull", cwd: second)
-        XCTAssertEqual(pull.code, ShellExitCode.ok, pull.text)
+        let context = pull.code == ShellExitCode.ok ? "" : await diagnose([second, first])
+        XCTAssertEqual(pull.code, ShellExitCode.ok, pull.text + context)
         XCTAssertTrue(pull.text.contains("Fast-forward"), pull.text)
         XCTAssertEqual(try contents("b.txt", in: second), "two\n")
 
