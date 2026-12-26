@@ -43,6 +43,21 @@ struct NativeAgent: Identifiable, Hashable {
     var id: String { name }
 }
 
+/// A tool call that asked for the user's decision, and how it ended.
+struct NativePermission: Identifiable, Equatable {
+    let id: String
+    var sessionID = ""
+    var action = ""
+    var resource = ""
+    /// "pending" until the reply, then "allowed" or "denied".
+    var status = "pending"
+    var message = ""
+    /// What «Всегда» would remember; shown under the buttons.
+    var always: [String] = []
+    var messageID: String?
+    var partID: String?
+}
+
 extension Notification.Name {
     /// Posted when the Zen credentials or config.json change and the cached
     /// model / agent lists are stale.
@@ -71,6 +86,9 @@ final class NativeChatStore: ObservableObject {
     @Published private(set) var configModel: String = ""
     @Published private(set) var configAgentModels: [String: String] = [:]
     @Published private(set) var defaultAgent: String = "build"
+    /// Permission requests of the open session, in arrival order: pending ones and the
+    /// one-line result of the answered ones.
+    @Published private(set) var permissions: [NativePermission] = []
 
     private let engine = AgentEngine.shared
     private let zen = ZenClient.shared
@@ -264,6 +282,7 @@ final class NativeChatStore: ObservableObject {
         currentSessionID = id
         messages = []
         todos = []
+        permissions = []
         errorMessage = nil
         discardPendingDeltas()
         guard let id else { return }
@@ -274,6 +293,11 @@ final class NativeChatStore: ObservableObject {
                       let parts = item["parts"] as? [[String: Any]] else { return nil }
                 return message(from: info, parts: parts)
             }
+        }
+        // A call parked on a permission keeps asking after the session is reopened.
+        let (pendingStatus, pending) = engine.handle(method: "GET", path: "/permission", body: "")
+        if pendingStatus == 200, let rows = pending as? [[String: Any]] {
+            permissions = rows.compactMap(Self.permission(from:)).filter { $0.sessionID == id }
         }
         let (todoStatus, todoObj) = engine.handle(method: "GET", path: "/session/\(id)/todo", body: "")
         if todoStatus == 200, let list = todoObj as? [[String: Any]] {
@@ -320,8 +344,24 @@ final class NativeChatStore: ObservableObject {
 
     /// The last answer stopped at the step limit and nothing is running: one tap continues it.
     var canContinue: Bool {
-        guard !busy, let last = messages.last, last.role == "assistant" else { return false }
+        guard !isRunning, let last = messages.last, last.role == "assistant" else { return false }
         return last.parts.contains { $0.kind == .text && $0.text.contains(Self.stepLimitNote) }
+    }
+
+    /// A tool call of the open session is parked until the user decides.
+    var awaitingPermission: Bool {
+        permissions.contains { $0.status == "pending" }
+    }
+
+    /// The run is going, or it is waiting for a permission: the composer offers Stop, not Send.
+    var isRunning: Bool { busy || awaitingPermission }
+
+    /// A permission whose tool call is not (yet) in the transcript asks at the end of it.
+    var orphanPermissions: [NativePermission] {
+        permissions.filter { item in
+            guard let mid = item.messageID else { return true }
+            return !messages.contains { $0.id == mid }
+        }
     }
 
     func continueTask() {
@@ -330,7 +370,7 @@ final class NativeChatStore: ObservableObject {
 
     func send(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !busy else { return }
+        guard !text.isEmpty, !isRunning else { return }
         if currentSessionID == nil {
             // Lazy creation: «Новая сессия» alone must not litter the list with empty sessions.
             let (status, obj) = engine.handle(method: "POST", path: "/session", body: "{}")
@@ -367,6 +407,17 @@ final class NativeChatStore: ObservableObject {
         guard let sid = currentSessionID else { return }
         _ = engine.handle(method: "POST", path: "/session/\(sid)/abort", body: "{}")
         busy = false
+        // Stop refuses a pending permission too; the engine's event confirms it.
+        settlePermissions()
+    }
+
+    /// The user's decision for a pending permission: `once`, `always` or `reject`.
+    func replyPermission(_ id: String, _ response: String) {
+        let (status, _) = engine.handle(method: "POST", path: "/permission/\(id)/reply",
+                                        body: jsonText(["response": response]))
+        if status >= 400 {
+            errorMessage = "Не удалось отправить ответ (HTTP \(status))"
+        }
     }
 
     func setAgent(_ name: String) {
@@ -407,6 +458,8 @@ final class NativeChatStore: ObservableObject {
             if sid == nil || sid == currentSessionID {
                 busy = false
                 finishStreaming()
+                // A run that ended cannot still be waiting: what is left was refused by Stop.
+                settlePermissions()
                 bumpScroll()
                 refreshSoon()
             }
@@ -424,9 +477,23 @@ final class NativeChatStore: ObservableObject {
                     ?? "Ошибка агента"
                 busy = false
                 finishStreaming()
+                settlePermissions()
                 bumpScroll()
             }
             postNotification(title: "Требуется внимание", sessionID: sid, body: errorMessage)
+        case "permission.updated":
+            guard let item = Self.permission(from: props) else { return }
+            if item.sessionID == currentSessionID {
+                upsertPermission(item)
+                if item.status == "pending" {
+                    UIAccessibility.post(notification: .announcement, argument: item.message)
+                }
+                bumpScroll()
+            }
+            // The decision is waited for in the background too.
+            if item.status == "pending" {
+                postNotification(title: "Нужно подтверждение", sessionID: item.sessionID, body: item.message)
+            }
         case "message.updated":
             guard let info = props["info"] as? [String: Any],
                   let infoSession = info["sessionID"] as? String,
@@ -513,6 +580,44 @@ final class NativeChatStore: ObservableObject {
             copy.append(msg)
         }
         messages = copy
+    }
+
+    // MARK: - permissions
+
+    private static func permission(from props: [String: Any]) -> NativePermission? {
+        guard let id = props["id"] as? String else { return nil }
+        var item = NativePermission(id: id)
+        item.sessionID = props["sessionID"] as? String ?? ""
+        item.action = props["action"] as? String ?? ""
+        item.resource = props["resource"] as? String ?? ""
+        item.status = props["status"] as? String ?? "pending"
+        item.message = props["message"] as? String ?? ""
+        item.always = props["always"] as? [String] ?? []
+        item.messageID = props["messageID"] as? String
+        item.partID = props["partID"] as? String
+        return item
+    }
+
+    private func upsertPermission(_ item: NativePermission) {
+        var copy = permissions
+        if let i = copy.firstIndex(where: { $0.id == item.id }) {
+            // A decision is final: a late "pending" for the same id is stale.
+            guard copy[i].status == "pending" else { return }
+            copy[i] = item
+        } else {
+            copy.append(item)
+        }
+        permissions = copy
+    }
+
+    /// Whatever is still pending belongs to a run that is over: show it as refused.
+    private func settlePermissions() {
+        guard awaitingPermission else { return }
+        var copy = permissions
+        for i in copy.indices where copy[i].status == "pending" {
+            copy[i].status = "denied"
+        }
+        permissions = copy
     }
 
     // MARK: - streaming buffer
@@ -728,7 +833,8 @@ final class NativeChatStore: ObservableObject {
         switch tool {
         case "bash": return input["command"] as? String ?? ""
         case "read", "write", "edit", "delete": return input["filePath"] as? String ?? ""
-        case "list": return input["path"] as? String ?? "."
+        case "list", "mkdir": return input["path"] as? String ?? "."
+        case "move": return "\(input["from"] as? String ?? "") → \(input["to"] as? String ?? "")"
         case "grep": return input["pattern"] as? String ?? ""
         case "glob": return input["pattern"] as? String ?? ""
         case "webfetch": return input["url"] as? String ?? ""

@@ -1,6 +1,18 @@
+import Combine
 import Foundation
 import UIKit
 import Darwin
+
+/// What the terminal shows about permissions. It changes on the main thread; observe it to
+/// show that the agent is parked on a permission.
+final class PermissionActivity: ObservableObject, @unchecked Sendable {
+    /// What is being asked, oldest first: a command, or the tool and its resource.
+    @Published private(set) var waiting: [String] = []
+
+    fileprivate func set(_ resources: [String]) {
+        DispatchQueue.main.async { self.waiting = resources }
+    }
+}
 
 /// A tiny on-device implementation of the opencode v1 HTTP surface, backed by
 /// OpenCode Zen and ios_system. The native SwiftUI layer drives it through
@@ -28,7 +40,19 @@ final class AgentEngine {
     private var agentDescriptions: [String: String] = [:]
     private var agentModes: [String: String] = [:]
     private var instructionText = ""
+    /// Tools that are switched off (`tools` in config.json, or denied for every resource).
     private var disabledTools: Set<String> = []
+    /// Permission rules in evaluation order, the base policy first. A run appends
+    /// `agentPermissionRules[agent]`, so agent rules win.
+    private var permissionRules: [PermissionRule] = []
+    private var agentPermissionRules: [String: [PermissionRule]] = [:]
+    /// Tool calls parked on `ask`, by id. Guarded by `lock`.
+    private var parkedPermissions: [String: PendingPermission] = [:]
+    /// «Всегда» answers, mirrored from `UserDefaults`; loaded on first use under `lock`.
+    private var rememberedPermissions: [RememberedPermission] = []
+    private var rememberedLoaded = false
+    /// The terminal's row about a waiting permission.
+    let permissionActivity = PermissionActivity()
     private var defaultAgent = "build"
     /// Model→tool rounds one prompt may take; `max_steps` in config.json overrides it.
     private var maxSteps = 40
@@ -83,22 +107,34 @@ final class AgentEngine {
             ServerConfig.shared.zenKey = key
         }
 
+        // Permission rules: the base policy first, then config.json, agent rules last — the last
+        // matching rule wins. `tools` keeps its meaning: a switched-off tool is gone for good.
+        let defaultName = cfg["permissions_default"] as? String ?? ""
+        if !defaultName.isEmpty, !["opencode", "allow", "ask"].contains(defaultName.lowercased()) {
+            AppLog.zen.error("permissions_default \"\(defaultName)\" is unknown, using opencode")
+        }
+        var rules = Self.basePermissionRules(defaultName)
+        rules += Self.permissionRules(fromLegacyMap: cfg["permission"])
+        rules += Self.permissionRules(fromList: cfg["permissions"])
+        var agentRules: [String: [PermissionRule]] = [:]
+        for field in ["agents", "agent"] {
+            guard let agents = cfg[field] as? [String: Any] else { continue }
+            for (name, value) in agents {
+                guard let dict = value as? [String: Any] else { continue }
+                let own = Self.permissionRules(fromLegacyMap: dict["permission"])
+                    + Self.permissionRules(fromList: dict["permissions"])
+                if !own.isEmpty { agentRules[name, default: []] += own }
+            }
+        }
+        permissionRules = rules
+        agentPermissionRules = agentRules
+
         var disabled: Set<String> = []
-        if let rules = cfg["permissions"] as? [[String: Any]] {
-            for r in rules {
-                if (r["effect"] as? String) == "deny", let action = r["action"] as? String {
-                    disabled.insert(normalizePermission(action))
-                }
-            }
-        }
-        if let old = cfg["permission"] as? [String: Any] {
-            for (k, v) in old {
-                if let s = v as? String, s == "deny" { disabled.insert(normalizePermission(k)) }
-                if let d = v as? [String: Any], (d["*"] as? String) == "deny" { disabled.insert(normalizePermission(k)) }
-            }
-        }
         if let tools = cfg["tools"] as? [String: Any] {
-            for (k, v) in tools where (v as? Bool) == false { disabled.insert(normalizePermission(k)) }
+            for (k, v) in tools where (v as? Bool) == false { disabled.formUnion(Self.permissionClass(k)) }
+        }
+        for tool in Self.permissionTools where Self.deniesWholeTool(tool, rules: rules) {
+            disabled.insert(tool)
         }
         disabledTools = disabled
 
@@ -122,14 +158,6 @@ final class AgentEngine {
         }
         var seen = Set<String>()
         instructionText = chunks.filter { seen.insert($0).inserted }.joined(separator: "\n\n")
-    }
-
-    private func normalizePermission(_ key: String) -> String {
-        switch key {
-        case "write", "edit", "delete", "move", "mkdir": return "edit"
-        case "read", "list", "grep", "glob": return "read"
-        default: return key
-        }
     }
 
     /// The OpenCode provider key from config.json (`providers` or legacy `provider`).
@@ -249,7 +277,9 @@ final class AgentEngine {
         let parts = route.split(separator: "/").map(String.init)
         let payload = parseJSON(body)
 
-        if route == "/global/health" { return (200, ["healthy": true, "version": "1.0.0-ios"]) }
+        if route == "/global/health" {
+            return (200, ["healthy": true, "version": "1.0.0-ios", "pendingPermissions": pendingPermissions])
+        }
         if route == "/global/event" || route == "/event" { return (200, ["ok": true]) }
         if route == "/doc" || route == "/openapi.json" { return (404, ["error": "not found"]) }
 
@@ -290,7 +320,12 @@ final class AgentEngine {
         if route == "/mcp" { return (200, [:]) }
         if route == "/lsp" { return (200, []) }
         if route == "/formatter" { return (200, []) }
-        if route == "/permission" || route == "/question" { return (200, []) }
+        if route == "/permission" { return (200, pendingPermissionList()) }
+        if route == "/question" { return (200, []) }
+        if parts.count == 2 && parts[0] == "permission" && parts[1] == "remembered" {
+            if method == "DELETE" { clearRememberedPermissions() }
+            return (200, rememberedPermissionList())
+        }
         if route == "/file" {
             return (200, listFiles(query["path"] ?? "."))
         }
@@ -345,6 +380,8 @@ final class AgentEngine {
                     lock.unlock()
                     current?.task.cancel()
                     shell.cancelAll()
+                    // A parked tool call must not outlive its session.
+                    resolveSessionPermissions(sid)
                     store.deleteSession(sid)
                     emit("session.deleted", ["info": s])
                     return (200, true)
@@ -367,6 +404,8 @@ final class AgentEngine {
                     current?.task.cancel()
                     // The shell command may outlive the task that started it.
                     shell.cancelAll()
+                    // Stop is also the answer to a pending permission: refused.
+                    resolveSessionPermissions(sid)
                     store.setStatus(sid, "idle")
                     emit("session.status", ["sessionID": sid, "status": ["type": "idle"]])
                     emit("session.idle", ["sessionID": sid])
@@ -422,7 +461,9 @@ final class AgentEngine {
             }
         }
 
-        if parts.count >= 3 && parts[0] == "permission" && parts[2] == "reply" { return (200, true) }
+        if parts.count >= 3 && parts[0] == "permission" && parts[2] == "reply" {
+            return replyPermission(id: parts[1], payload: payload, rawBody: body)
+        }
         if parts.count >= 3 && parts[0] == "question" && parts[2] == "reply" { return (200, true) }
         if parts.count >= 3 && parts[0] == "question" && parts[2] == "reject" { return (200, true) }
 
@@ -729,6 +770,7 @@ final class AgentEngine {
     private func runAgent(sessionID: String, modelID: String, agent: String, runID: UUID) async {
         // Snapshot of config-derived state: reloadConfig() rewrites it on another thread.
         let disabled = disabledTools
+        let rules = permissionRules + (agentPermissionRules[agent] ?? [])
         let prompts = agentPrompts
         let instructions = instructionText
         let plan = agent == "plan"
@@ -855,8 +897,9 @@ final class AgentEngine {
                         parsed = (try? JSONSerialization.jsonObject(with: Data(rawArguments.utf8))) as? [String: Any]
                     }
                     let input = parsed ?? [:]
+                    let partID = newID("prt_")
                     var part: [String: Any] = [
-                        "id": newID("prt_"), "sessionID": sessionID, "messageID": assistantID,
+                        "id": partID, "sessionID": sessionID, "messageID": assistantID,
                         "type": "tool", "callID": call.id, "tool": call.name,
                         "state": ["status": "running", "input": input, "title": call.name, "time": ["start": nowMs()]]
                     ]
@@ -866,7 +909,8 @@ final class AgentEngine {
                     let outcome: ToolOutcome
                     if let parsed {
                         outcome = await executeTool(name: call.name, input: parsed, sessionID: sessionID,
-                                                    readOnly: plan, disabled: disabled)
+                                                    readOnly: plan, disabled: disabled, rules: rules,
+                                                    messageID: assistantID, partID: partID)
                     } else {
                         outcome = ToolOutcome(output: "", metadata: nil,
                                               error: "аргументы не являются корректным JSON: \(String(call.arguments.prefix(200)))")
@@ -1095,6 +1139,601 @@ final class AgentEngine {
         return Data(base64Encoded: b64)
     }
 
+    // MARK: - permissions
+
+    /// One of the three documented outcomes of a rule.
+    private enum PermissionEffect: String {
+        case allow, deny, ask
+    }
+
+    /// A rule from config.json, reduced to the V2 field names: the `action` (a tool, a class
+    /// such as `edit` or `read`, or `*`), the resource `pattern` and the `effect`.
+    private struct PermissionRule {
+        let action: String
+        let pattern: String
+        let effect: PermissionEffect
+    }
+
+    /// The replies a client sends to `POST /permission/{id}/reply`.
+    private enum PermissionReply: String {
+        case once, always, reject
+    }
+
+    /// How a parked call ended: by a reply, or without one.
+    private enum PermissionResolution {
+        case once, always, reject, expired, cancelled
+
+        var status: String { self == .once || self == .always ? "allowed" : "denied" }
+
+        var name: String {
+            switch self {
+            case .once: return "once"
+            case .always: return "always"
+            case .reject: return "reject"
+            case .expired: return "timeout"
+            case .cancelled: return "cancelled"
+            }
+        }
+
+        /// Why the call was not made, for the tool error and the log.
+        var note: String {
+            switch self {
+            case .reject: return "запрос отклонён"
+            case .expired: return "ответ не получен за 10 минут"
+            default: return "выполнение остановлено"
+            }
+        }
+    }
+
+    /// An «Всегда» answer kept in `UserDefaults`: a prefix for commands, sites and folders,
+    /// the resource itself for the rest.
+    private struct RememberedPermission: Equatable {
+        let action: String
+        let pattern: String
+        let exact: Bool
+    }
+
+    /// The resources of one call, with what «Всегда» remembers and the sentence for the user.
+    private struct PermissionCheck {
+        let resources: [String]
+        let always: [RememberedPermission]
+        let message: String
+    }
+
+    /// A tool call parked on `ask` until `resolvePermission` resumes it.
+    private struct PendingPermission {
+        let id: String
+        let sessionID: String
+        let action: String
+        let resource: String
+        let message: String
+        let always: [RememberedPermission]
+        let messageID: String
+        let partID: String
+        let created: Int64
+        let continuation: CheckedContinuation<PermissionResolution, Never>
+        let timer: DispatchWorkItem
+
+        /// The `permission.updated` payload.
+        func payload(status: String, reply: String = "ask") -> [String: Any] {
+            var out: [String: Any] = [
+                "id": id, "sessionID": sessionID, "action": action, "resource": resource,
+                "status": status, "message": message, "reply": reply,
+                "always": always.map(\.pattern), "time": ["created": created]
+            ]
+            if !messageID.isEmpty {
+                out["messageID"] = messageID
+                out["partID"] = partID
+            }
+            return out
+        }
+    }
+
+    /// Nobody answers for this long: the call is refused and the run goes on.
+    private static let permissionTimeout: TimeInterval = 600
+    private static let rememberedKey = "ocm.permissions.always"
+    /// The tools the engine executes: the actions a rule can target.
+    private static let permissionTools = ["bash", "edit", "read", "write", "delete", "move", "mkdir",
+                                          "webfetch", "glob", "grep", "list", "todowrite"]
+    /// Tools that only read the workspace or touch the session's own state: they never ask in
+    /// plan mode, and they are what `permissions_default: "ask"` lets through.
+    private static let readOnlyTools: Set<String> = ["read", "list", "grep", "glob", "todowrite"]
+    /// Programs whose second word is a subcommand: «Всегда» remembers `git status *`, not `git *`.
+    private static let subcommandPrograms: Set<String> = ["git", "gh", "npm", "npx", "pnpm", "yarn", "bun",
+                                                           "cargo", "go", "docker", "brew", "pip", "pip3",
+                                                           "swift", "python", "python3"]
+
+    // Parsing
+
+    /// What a call with no matching rule resolves to. `permissions_default` in config.json selects
+    /// it: `opencode` (the documented base policy, and the default), `allow` (everything) or `ask`
+    /// (everything except read-only tools). The shipped config.json allows everything explicitly.
+    private static func basePermissionRules(_ name: String) -> [PermissionRule] {
+        func rule(_ action: String, _ pattern: String, _ effect: PermissionEffect) -> PermissionRule {
+            PermissionRule(action: action, pattern: pattern, effect: effect)
+        }
+        switch name.lowercased() {
+        case "allow":
+            return [rule("*", "*", .allow)]
+        case "ask":
+            return readOnlyTools.sorted().map { rule($0, "*", .allow) } + [rule("*", "*", .ask)]
+        default:
+            return [rule("*", "*", .allow), rule("read", "*.env", .ask), rule("read", "*.env.*", .ask),
+                    rule("read", "*.env.example", .allow)]
+        }
+    }
+
+    /// A pattern as it is matched: slashes for separators, no leading `./`, `*` when absent.
+    private static func normalizedPattern(_ value: Any?) -> String {
+        guard let raw = value as? String, !raw.isEmpty else { return "*" }
+        var text = raw.replacingOccurrences(of: "\\", with: "/")
+        while text.hasPrefix("./") { text.removeFirst(2) }
+        return text.isEmpty ? "*" : text
+    }
+
+    /// Rules from the ordered `permissions` list. Both documented shapes are read: V2
+    /// `{action, resource, effect}` and the older `{permission, pattern, action}`.
+    private static func permissionRules(fromList raw: Any?) -> [PermissionRule] {
+        guard let list = raw as? [[String: Any]] else { return [] }
+        return list.compactMap { row in
+            let effect = PermissionEffect(rawValue: ((row["effect"] as? String) ?? (row["action"] as? String) ?? "").lowercased())
+            guard let effect else { return nil }
+            if let action = row["permission"] as? String, !action.isEmpty {
+                return PermissionRule(action: action, pattern: normalizedPattern(row["pattern"]), effect: effect)
+            }
+            guard let action = row["action"] as? String, !action.isEmpty else { return nil }
+            return PermissionRule(action: action, pattern: normalizedPattern(row["resource"]), effect: effect)
+        }
+    }
+
+    /// Rules from the legacy `permission` map: `"edit": "deny"` or
+    /// `"bash": {"*": "ask", "git push": "allow"}`. A dictionary keeps no key order, so the
+    /// patterns of one action are applied from the broadest to the most specific.
+    private static func permissionRules(fromLegacyMap raw: Any?) -> [PermissionRule] {
+        guard let map = raw as? [String: Any] else { return [] }
+        var out: [PermissionRule] = []
+        for (action, value) in map {
+            if let text = value as? String {
+                if let effect = PermissionEffect(rawValue: text.lowercased()) {
+                    out.append(PermissionRule(action: action, pattern: "*", effect: effect))
+                }
+                continue
+            }
+            guard let patterns = value as? [String: Any] else { continue }
+            var scoped: [(pattern: String, effect: PermissionEffect)] = []
+            for (pattern, effectText) in patterns {
+                if let text = effectText as? String, let effect = PermissionEffect(rawValue: text.lowercased()) {
+                    scoped.append((normalizedPattern(pattern), effect))
+                }
+            }
+            scoped.sort { a, b in
+                let wa = a.pattern.filter { $0 == "*" || $0 == "?" }.count
+                let wb = b.pattern.filter { $0 == "*" || $0 == "?" }.count
+                return wa != wb ? wa < wb : a.pattern.count < b.pattern.count
+            }
+            out += scoped.map { PermissionRule(action: action, pattern: $0.pattern, effect: $0.effect) }
+        }
+        return out
+    }
+
+    /// The action names a rule carries to apply to `tool`: its own, and the class the legacy
+    /// format shares (`edit` covers write, delete, move and mkdir; `read` covers list, grep and
+    /// glob; V2's `shell` is `bash`). A member's own name never reaches another member.
+    private static func permissionActions(for tool: String) -> [String] {
+        switch tool {
+        case "bash": return ["bash", "shell"]
+        case "write", "edit", "delete", "move", "mkdir": return [tool, "edit"]
+        case "read", "list", "grep", "glob": return [tool, "read"]
+        default: return [tool]
+        }
+    }
+
+    /// The tools a name in the `tools` map switches off. As before, a class name or any of its
+    /// members takes away the whole class.
+    private static func permissionClass(_ name: String) -> [String] {
+        switch name {
+        case "write", "edit", "delete", "move", "mkdir": return ["edit", "write", "delete", "move", "mkdir"]
+        case "read", "list", "grep", "glob": return ["read", "list", "grep", "glob"]
+        case "shell": return ["bash"]
+        default: return [name]
+        }
+    }
+
+    /// A rule that denies a tool for every resource keeps the tool away from the model, as a deny
+    /// always did; a deny scoped to a pattern is enforced when the call is made.
+    private static func deniesWholeTool(_ tool: String, rules: [PermissionRule]) -> Bool {
+        let actions = permissionActions(for: tool)
+        guard let last = rules.last(where: { $0.action == "*" || actions.contains($0.action) }) else { return false }
+        return last.effect == .deny && (last.pattern == "*" || last.pattern == "**")
+    }
+
+    // Matching
+
+    /// Whole-value wildcards as documented: `*` is any run of characters, slashes included, `?`
+    /// is exactly one character, the rest is literal and case-sensitive.
+    private static func wildcardMatches(_ pattern: String, _ value: String) -> Bool {
+        let p = Array(pattern)
+        let v = Array(value)
+        var i = 0
+        var j = 0
+        var star = -1
+        var mark = 0
+        while j < v.count {
+            if i < p.count, p[i] == "?" || p[i] == v[j] {
+                i += 1
+                j += 1
+            } else if i < p.count, p[i] == "*" {
+                star = i
+                mark = j
+                i += 1
+            } else if star >= 0 {
+                i = star + 1
+                mark += 1
+                j = mark
+            } else {
+                return false
+            }
+        }
+        while i < p.count, p[i] == "*" { i += 1 }
+        return i == p.count
+    }
+
+    /// A rule matches the whole resource; a shell pattern ending in ` *` also matches the
+    /// command without arguments, as documented (`git status *` covers `git status`).
+    private static func permissionMatches(pattern: String, _ value: String, command: Bool) -> Bool {
+        if wildcardMatches(pattern, value) { return true }
+        if command, pattern.hasSuffix(" *") { return wildcardMatches(String(pattern.dropLast(2)), value) }
+        return false
+    }
+
+    /// The workspace-relative path a file tool is checked against; nil when the path escapes
+    /// the workspace (the tool itself refuses such a path).
+    private static func relativeResource(_ raw: String?) -> String? {
+        guard let raw, let url = AgentPaths.resolve(raw) else { return nil }
+        let rel = AgentPaths.relative(url).replacingOccurrences(of: "\\", with: "/")
+        return rel.isEmpty ? "." : rel
+    }
+
+    /// The command as the rules see it: without leading `NAME=value` words, whitespace collapsed.
+    private static func commandResource(_ command: String) -> String {
+        var words = command.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        while let first = words.first, isEnvironmentAssignment(first) { words.removeFirst() }
+        return words.joined(separator: " ")
+    }
+
+    private static func isEnvironmentAssignment(_ word: String) -> Bool {
+        guard let equal = word.firstIndex(of: "="), equal != word.startIndex else { return false }
+        let name = word[..<equal]
+        guard let first = name.first, first.isLetter || first == "_" else { return false }
+        return name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+    }
+
+    /// What the rules of a call are matched against: the command for bash, workspace-relative
+    /// paths for file tools, the URL for webfetch, the pattern for grep and glob. Nil for a tool
+    /// without rules, or when there is nothing to check.
+    private static func permissionResources(tool: String, input: [String: Any]) -> [String]? {
+        switch tool {
+        case "bash":
+            return [commandResource(input["command"] as? String ?? "")]
+        case "read", "write", "edit", "delete":
+            return [relativeResource(input["filePath"] as? String)].compactMap { $0 }
+        case "list", "mkdir":
+            return [relativeResource(input["path"] as? String ?? ".")].compactMap { $0 }
+        case "move":
+            return [relativeResource(input["from"] as? String), relativeResource(input["to"] as? String)].compactMap { $0 }
+        case "webfetch", "grep", "glob":
+            return [(input["url"] as? String) ?? (input["pattern"] as? String) ?? ""]
+        case "todowrite":
+            return ["*"]
+        default:
+            return nil
+        }
+    }
+
+    /// The last matching rule wins. A call that touches several resources (a move) is denied if
+    /// any of them is, asks if any of them needs to, and is allowed otherwise. Nil: no rule matched.
+    private static func permissionEffect(rules: [PermissionRule], tool: String, resources: [String]) -> PermissionEffect? {
+        let actions = permissionActions(for: tool)
+        let command = tool == "bash"
+        var combined: PermissionEffect?
+        for resource in resources {
+            var effect: PermissionEffect?
+            for rule in rules where rule.action == "*" || actions.contains(rule.action) {
+                if permissionMatches(pattern: rule.pattern, resource, command: command) { effect = rule.effect }
+            }
+            guard let effect else { continue }
+            if effect == .deny || combined == .deny {
+                combined = .deny
+            } else if effect == .ask || combined == .ask {
+                combined = .ask
+            } else {
+                combined = .allow
+            }
+        }
+        return combined
+    }
+
+    /// What «Всегда» remembers, in the spirit of the documented proposals: a command prefix for
+    /// bash, the site for webfetch, the folder for file tools, the resource itself for the rest.
+    private static func alwaysProposals(tool: String, resources: [String]) -> [RememberedPermission] {
+        func folder(_ path: String) -> RememberedPermission {
+            guard let slash = path.lastIndex(of: "/"), slash != path.startIndex else {
+                return RememberedPermission(action: tool, pattern: path, exact: true)
+            }
+            return RememberedPermission(action: tool, pattern: String(path[...slash]) + "*", exact: false)
+        }
+        switch tool {
+        case "bash":
+            let words = resources.first?.split(separator: " ").map(String.init) ?? []
+            guard let head = words.first else { return [] }
+            if words.count > 1, !words[1].hasPrefix("-"), subcommandPrograms.contains(head) {
+                return [RememberedPermission(action: tool, pattern: "\(head) \(words[1]) *", exact: false)]
+            }
+            return [RememberedPermission(action: tool, pattern: head + " *", exact: false)]
+        case "webfetch":
+            guard let raw = resources.first, let url = URL(string: raw),
+                  let scheme = url.scheme, let host = url.host else { return [] }
+            let port = url.port.map { ":\($0)" } ?? ""
+            let site = scheme + "://" + host + port
+            // Two characters, not one literal: a string that reads as a comment opener
+            // derails the tree-sitter syntax check.
+            return [RememberedPermission(action: tool, pattern: site + "/" + "*", exact: false)]
+        case "read", "write", "edit", "delete", "move", "list", "mkdir":
+            return resources.map(folder)
+        case "grep", "glob", "todowrite":
+            return resources.map { RememberedPermission(action: tool, pattern: $0, exact: true) }
+        default:
+            return []
+        }
+    }
+
+    /// The sentence the card and the notification show.
+    private static func permissionMessage(tool: String, resources: [String]) -> String {
+        let what = resources.joined(separator: " → ")
+        switch tool {
+        case "bash": return "Агент хочет выполнить команду: \(what)"
+        case "read": return "Агент хочет прочитать файл: \(what)"
+        case "write": return "Агент хочет записать файл: \(what)"
+        case "edit": return "Агент хочет изменить файл: \(what)"
+        case "delete": return "Агент хочет удалить: \(what)"
+        case "move": return "Агент хочет переместить: \(what)"
+        case "mkdir": return "Агент хочет создать папку: \(what)"
+        case "list": return "Агент хочет посмотреть папку: \(what)"
+        case "webfetch": return "Агент хочет загрузить страницу: \(what)"
+        case "grep": return "Агент хочет искать по регулярному выражению: \(what)"
+        case "glob": return "Агент хочет искать файлы по шаблону: \(what)"
+        case "todowrite": return "Агент хочет обновить список задач"
+        default: return "Агент хочет запустить инструмент \(tool)"
+        }
+    }
+
+    private static func permissionCheck(tool: String, input: [String: Any]) -> PermissionCheck? {
+        guard let resources = permissionResources(tool: tool, input: input), !resources.isEmpty else { return nil }
+        return PermissionCheck(resources: resources,
+                               always: alwaysProposals(tool: tool, resources: resources),
+                               message: permissionMessage(tool: tool, resources: resources))
+    }
+
+    // Runtime
+
+    /// Applies the run's rules to one call. Nil: the call may proceed.
+    private func permissionGate(tool: String, check: PermissionCheck, sessionID: String, readOnly: Bool,
+                                rules: [PermissionRule], messageID: String, partID: String) async -> ToolOutcome? {
+        let what: String
+        if tool == "bash" {
+            what = check.resources.joined(separator: " ")
+        } else {
+            what = "\(tool) \(check.resources.joined(separator: " → "))"
+        }
+        guard let effect = Self.permissionEffect(rules: rules, tool: tool, resources: check.resources) else { return nil }
+        switch effect {
+        case .allow:
+            AppLog.zen.info("permission allowed by rules: \(what)")
+            return nil
+        case .deny:
+            AppLog.zen.error("permission denied by rules: \(what)")
+            return ToolOutcome(output: "", metadata: nil,
+                               error: "Действие запрещено правилом в config.json: \(what)")
+        case .ask:
+            // Plan mode reads freely; its other tools never get this far.
+            if readOnly, Self.readOnlyTools.contains(tool) {
+                AppLog.zen.info("permission allowed in plan mode: \(what)")
+                return nil
+            }
+            if rememberedAllows(tool: tool, resources: check.resources) {
+                AppLog.zen.info("permission allowed by a remembered «always»: \(what)")
+                return nil
+            }
+        }
+        let resolution = await awaitPermission(tool: tool, resources: check.resources, message: check.message,
+                                               always: check.always, sessionID: sessionID,
+                                               messageID: messageID, partID: partID)
+        switch resolution {
+        case .once, .always:
+            AppLog.zen.info("permission allowed (\(resolution.name)): \(what)")
+            return nil
+        case .reject, .expired, .cancelled:
+            AppLog.zen.error("permission denied (\(resolution.name)): \(what)")
+            return ToolOutcome(output: "", metadata: nil,
+                               error: "действие не подтверждено — \(resolution.note). " +
+                                      "Не повторяйте вызов: спросите пользователя или предложите другой путь.")
+        }
+    }
+
+    /// Parks the call until a reply, the timeout, a stop or a deleted session ends it. Whoever
+    /// removes the entry from `parkedPermissions` resumes the call, so it resumes exactly once.
+    private func awaitPermission(tool: String, resources: [String], message: String,
+                                 always: [RememberedPermission], sessionID: String,
+                                 messageID: String, partID: String) async -> PermissionResolution {
+        let id = newID("per_")
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<PermissionResolution, Never>) in
+                let timer = DispatchWorkItem { [weak self] in self?.resolvePermission(id: id, .expired) }
+                let entry = PendingPermission(id: id, sessionID: sessionID, action: tool,
+                                              resource: resources.joined(separator: " → "), message: message,
+                                              always: always, messageID: messageID, partID: partID, created: nowMs(),
+                                              continuation: continuation, timer: timer)
+                lock.lock()
+                parkedPermissions[id] = entry
+                let stopped = Task.isCancelled
+                lock.unlock()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.permissionTimeout, execute: timer)
+                AppLog.zen.info("permission asked: \(tool) \(entry.resource)")
+                emit("permission.updated", entry.payload(status: "pending"))
+                publishWaiting()
+                // Stopped between the cancellation handler and the registration.
+                if stopped { resolvePermission(id: id, .cancelled) }
+            }
+        } onCancel: {
+            self.resolvePermission(id: id, .cancelled)
+        }
+    }
+
+    /// Ends a pending permission: exactly one caller removes the entry and resumes the parked
+    /// call; every other ending of it (a stop, the timeout, a late reply) finds nothing to do.
+    private func resolvePermission(id: String, _ resolution: PermissionResolution) {
+        lock.lock()
+        guard let entry = parkedPermissions.removeValue(forKey: id) else {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        entry.timer.cancel()
+        publishWaiting()
+        emit("permission.updated", entry.payload(status: resolution.status, reply: resolution.name))
+        entry.continuation.resume(returning: resolution)
+    }
+
+    /// Ends every pending permission of a session: Stop was pressed, or the session is deleted.
+    private func resolveSessionPermissions(_ sid: String) {
+        lock.lock()
+        let ids = parkedPermissions.values.filter { $0.sessionID == sid }.map(\.id)
+        lock.unlock()
+        for id in ids { resolvePermission(id: id, .cancelled) }
+    }
+
+    /// Tool calls waiting for the user's decision, oldest first: `GET /permission`.
+    private func pendingPermissionList() -> [[String: Any]] {
+        lock.lock()
+        let list = parkedPermissions.values.sorted { $0.created < $1.created }.map { $0.payload(status: "pending") }
+        lock.unlock()
+        return list
+    }
+
+    /// Diagnostics: how many calls are parked on a permission.
+    var pendingPermissions: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return parkedPermissions.count
+    }
+
+    /// `POST /permission/{id}/reply` with `{"response": "once" | "always" | "reject"}`. As
+    /// documented, `reject` also ends every other pending request of that session.
+    private func replyPermission(id: String, payload: [String: Any], rawBody: String) -> (Int, Any?) {
+        var text = ""
+        for key in ["response", "reply", "choice", "answer"] {
+            if let value = payload[key] as? String { text = value; break }
+        }
+        if text.isEmpty {
+            text = rawBody.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n\""))
+        }
+        guard let reply = PermissionReply(rawValue: text.lowercased()) else {
+            return (400, ["error": "response must be once, always or reject"])
+        }
+        lock.lock()
+        let entry = parkedPermissions[id]
+        lock.unlock()
+        guard let entry else { return (404, ["error": "permission not found"]) }
+        if reply == .reject {
+            lock.lock()
+            let others = parkedPermissions.values.filter { $0.sessionID == entry.sessionID && $0.id != id }.map(\.id)
+            lock.unlock()
+            for other in others { resolvePermission(id: other, .reject) }
+        }
+        if reply == .always { remember(entry.always) }
+        let resolution: PermissionResolution
+        switch reply {
+        case .once: resolution = .once
+        case .always: resolution = .always
+        case .reject: resolution = .reject
+        }
+        resolvePermission(id: id, resolution)
+        return (200, true)
+    }
+
+    /// «Всегда» answers allow an `ask` when they cover every resource of the call. They are
+    /// consulted only there: a `deny` never gets this far.
+    private func rememberedAllows(tool: String, resources: [String]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        loadRemembered()
+        let command = tool == "bash"
+        return resources.allSatisfy { resource in
+            rememberedPermissions.contains { entry in
+                entry.action == tool && (entry.exact ? entry.pattern == resource
+                    : Self.permissionMatches(pattern: entry.pattern, resource, command: command))
+            }
+        }
+    }
+
+    /// Caller holds `lock`.
+    private func loadRemembered() {
+        guard !rememberedLoaded else { return }
+        rememberedLoaded = true
+        guard let rows = UserDefaults.standard.array(forKey: Self.rememberedKey) as? [[String: Any]] else { return }
+        rememberedPermissions = rows.compactMap { row in
+            guard let action = row["action"] as? String, let pattern = row["pattern"] as? String else { return nil }
+            return RememberedPermission(action: action, pattern: pattern, exact: row["exact"] as? Bool ?? false)
+        }
+    }
+
+    /// Remembers «Всегда» answers; the same rule is kept once.
+    private func remember(_ proposals: [RememberedPermission]) {
+        guard !proposals.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        loadRemembered()
+        for item in proposals where !rememberedPermissions.contains(item) {
+            rememberedPermissions.append(item)
+        }
+        let rows: [[String: Any]] = rememberedPermissions.map { item -> [String: Any] in
+            ["action": item.action, "pattern": item.pattern, "exact": item.exact]
+        }
+        UserDefaults.standard.set(rows, forKey: Self.rememberedKey)
+        AppLog.zen.info("remembered always: "
+                        + proposals.map { "\($0.action): \($0.pattern)" }.joined(separator: ", "))
+    }
+
+    /// Forgets every «Всегда» answer: `DELETE /permission/remembered`.
+    func clearRememberedPermissions() {
+        lock.lock()
+        rememberedPermissions = []
+        rememberedLoaded = true
+        lock.unlock()
+        UserDefaults.standard.removeObject(forKey: Self.rememberedKey)
+        AppLog.zen.info("remembered permissions cleared")
+    }
+
+    /// The remembered «Всегда» answers, oldest first: `GET /permission/remembered`.
+    func rememberedPermissionList() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        loadRemembered()
+        return rememberedPermissions.map { item -> [String: Any] in
+            ["action": item.action, "pattern": item.pattern, "exact": item.exact]
+        }
+    }
+
+    /// The terminal's row follows this list.
+    private func publishWaiting() {
+        lock.lock()
+        let shown = parkedPermissions.values.sorted { $0.created < $1.created }.map {
+            $0.action == "bash" ? $0.resource : "\($0.action) \($0.resource)"
+        }
+        lock.unlock()
+        permissionActivity.set(shown)
+    }
+
     // MARK: - tools
 
     private struct ToolOutcome {
@@ -1150,7 +1789,7 @@ final class AgentEngine {
         return tools.filter { item in
             guard let fn = item["function"] as? [String: Any],
                   let name = fn["name"] as? String else { return true }
-            return !disabled.contains(normalizePermission(name))
+            return !disabled.contains(name)
         }
     }
 
@@ -1166,15 +1805,22 @@ final class AgentEngine {
                            "Правки config.json и .opencode/ выполняет пользователь.")
     }
 
-    /// `readOnly` (plan mode) is enforced here, whatever tools the model was offered.
+    /// `readOnly` (plan mode) is enforced here, whatever tools the model was offered, and so are
+    /// the run's permission rules: a call that resolves to `ask` waits for the user's reply.
     private func executeTool(name: String, input: [String: Any], sessionID: String,
-                             readOnly: Bool, disabled: Set<String>) async -> ToolOutcome {
-        if disabled.contains(normalizePermission(name)) {
+                             readOnly: Bool, disabled: Set<String>, rules: [PermissionRule],
+                             messageID: String, partID: String) async -> ToolOutcome {
+        if disabled.contains(name) {
             return ToolOutcome(output: "", metadata: nil, error: "Инструмент \(name) запрещён в config.json")
         }
         if readOnly && ["bash", "write", "edit", "delete", "move", "mkdir"].contains(name) {
             return ToolOutcome(output: "", metadata: nil,
                                error: "В режиме plan инструмент \(name) недоступен: он меняет файлы или запускает команды. Опишите изменение текстом.")
+        }
+        if let check = Self.permissionCheck(tool: name, input: input),
+           let refused = await permissionGate(tool: name, check: check, sessionID: sessionID, readOnly: readOnly,
+                                              rules: rules, messageID: messageID, partID: partID) {
+            return refused
         }
         switch name {
         case "bash":

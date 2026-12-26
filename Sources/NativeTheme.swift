@@ -397,8 +397,167 @@ struct ToolCardView: View {
     }
 }
 
+/// What the agent asks for, in a few words.
+private func permissionTitle(_ action: String) -> String {
+    switch action {
+    case "bash": return "Выполнить команду"
+    case "read": return "Прочитать файл"
+    case "write": return "Записать файл"
+    case "edit": return "Изменить файл"
+    case "delete": return "Удалить"
+    case "move": return "Переместить"
+    case "mkdir": return "Создать папку"
+    case "list": return "Показать папку"
+    case "webfetch": return "Загрузить страницу"
+    case "grep": return "Найти в файлах"
+    case "glob": return "Найти файлы"
+    case "todowrite": return "Обновить задачи"
+    default: return action
+    }
+}
+
+/// A tool call that waits for the user's decision, and the one line it becomes afterwards.
+struct PermissionCardView: View {
+    let permission: NativePermission
+    @EnvironmentObject private var store: NativeChatStore
+    @State private var expanded = false
+
+    private var resource: String {
+        permission.resource.isEmpty ? "(пусто)" : permission.resource
+    }
+
+    /// Long commands are cut; the whole text stays one tap away.
+    private var canExpand: Bool {
+        resource.count > 90 || resource.contains("\n")
+    }
+
+    var body: some View {
+        if permission.status == "pending" {
+            pendingCard
+        } else {
+            resolvedRow
+        }
+    }
+
+    private var pendingCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                Image(systemName: "hand.raised.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(OCTheme.yellow)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(permissionTitle(permission.action))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(OCTheme.text)
+                    Text("Нужно подтверждение")
+                        .font(.caption2)
+                        .foregroundStyle(OCTheme.muted)
+                }
+                Spacer(minLength: 6)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(permission.message)
+            .accessibilityHint("Разрешите один раз, разрешите всегда или отклоните")
+
+            Text(resource)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(OCTheme.text)
+                .textSelection(.enabled)
+                .lineLimit(expanded ? nil : 3)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(OCTheme.code, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            if canExpand {
+                Button(expanded ? "скрыть" : "показать целиком") {
+                    withAnimation(.snappy(duration: 0.18)) { expanded.toggle() }
+                }
+                .font(.caption)
+                .foregroundStyle(OCTheme.accent)
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "Скрыть полный текст" : "Показать полный текст")
+            }
+            if !permission.always.isEmpty {
+                (Text("«Всегда» запомнит правило: ")
+                    + Text(permission.always.joined(separator: ", "))
+                        .font(.system(.caption2, design: .monospaced)))
+                    .font(.caption2)
+                    .foregroundStyle(OCTheme.muted)
+                    .lineLimit(2)
+            }
+            HStack(spacing: 8) {
+                replyButton("Отклонить", systemImage: "xmark", tint: OCTheme.red, filled: false) {
+                    store.replyPermission(permission.id, "reject")
+                }
+                replyButton("Всегда", systemImage: "infinity", tint: OCTheme.text, filled: false) {
+                    store.replyPermission(permission.id, "always")
+                }
+                replyButton("Разрешить", systemImage: "checkmark", tint: OCTheme.accent, filled: true) {
+                    store.replyPermission(permission.id, "once")
+                }
+            }
+        }
+        .padding(12)
+        .background(OCTheme.bg2, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(OCTheme.yellow.opacity(0.55), lineWidth: 0.8)
+        )
+    }
+
+    private func replyButton(_ title: String, systemImage: String, tint: Color, filled: Bool,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(filled ? Color.black : tint)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(filled ? OCTheme.accent : tint.opacity(0.14), in: Capsule())
+                .overlay(Capsule().strokeBorder(filled ? Color.clear : tint.opacity(0.35), lineWidth: 0.7))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title): \(permission.message)")
+    }
+
+    private var resolvedRow: some View {
+        let allowed = permission.status == "allowed"
+        return HStack(spacing: 8) {
+            Image(systemName: allowed ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(allowed ? OCTheme.green : OCTheme.red)
+                .accessibilityHidden(true)
+            Text(allowed ? "разрешено" : "отклонено")
+                .font(.caption)
+                .foregroundStyle(OCTheme.muted)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(OCTheme.bg2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(OCTheme.line, lineWidth: 0.7)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Подтверждение: \(allowed ? "разрешено" : "отклонено"). \(permission.message)")
+    }
+}
+
 struct MessageView: View, Equatable {
     let message: NativeMessage
+    /// The permission requests of this message's tool calls, in arrival order.
+    var permissions: [NativePermission] = []
+
+    static func == (lhs: MessageView, rhs: MessageView) -> Bool {
+        lhs.message == rhs.message && lhs.permissions == rhs.permissions
+    }
 
     var body: some View {
         if message.role == "user" {
@@ -449,6 +608,10 @@ struct MessageView: View, Equatable {
                         .tint(OCTheme.accent)
                     case .tool:
                         ToolCardView(part: part)
+                        // The decision about this call sits right under it.
+                        if let permission = permissions.first(where: { $0.partID == part.id }) {
+                            PermissionCardView(permission: permission)
+                        }
                     case .other:
                         Label(part.text, systemImage: "square.stack.3d.up")
                             .font(.caption)

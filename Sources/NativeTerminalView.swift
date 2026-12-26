@@ -127,6 +127,8 @@ enum TerminalHistory {
 struct NativeTerminalView: View {
     @StateObject private var screen = TerminalScreenModel()
     @ObservedObject private var activity = ShellRunner.shared.activity
+    /// The agent's parked permission, shown as one row above the command line.
+    @ObservedObject private var permissions = AgentEngine.shared.permissionActivity
     @State private var command = ""
     @State private var cwd = AgentPaths.workspace.path
     /// Set while the terminal's own job runs or waits for its turn. Stop only ever touches that job.
@@ -263,7 +265,8 @@ struct NativeTerminalView: View {
         .padding(.bottom, 2)
     }
 
-    /// Never silence: the terminal says when it is busy and when it is waiting for the agent.
+    /// Never silence: the terminal says when it is busy, when it is waiting for the agent, and when
+    /// the agent waits for the user.
     @ViewBuilder
     private var statusRow: some View {
         if ownJobRunning {
@@ -271,6 +274,30 @@ struct NativeTerminalView: View {
         } else if activity.isBusy {
             status("агент использует shell…")
         }
+        // The buttons are in the chat; here it is only said that the agent is parked.
+        if let waiting = permissions.waiting.first {
+            waitingRow(waiting)
+        }
+    }
+
+    private func waitingRow(_ command: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "hand.raised")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(OCTheme.yellow)
+                .accessibilityHidden(true)
+            (Text("агент ждёт подтверждения: ")
+                + Text(command).font(.system(.caption, design: .monospaced)))
+                .foregroundStyle(OCTheme.muted)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Агент ждёт подтверждения: \(command)")
     }
 
     private func status(_ text: String) -> some View {

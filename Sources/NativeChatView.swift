@@ -40,8 +40,13 @@ struct NativeChatView: View {
                                 emptyState
                             } else {
                                 ForEach(store.messages) { message in
-                                    MessageView(message: message)
+                                    MessageView(message: message,
+                                                permissions: store.permissions.filter { $0.messageID == message.id })
                                         .equatable()
+                                }
+                                // A permission whose tool call is not in the transcript asks at the end of it.
+                                ForEach(store.orphanPermissions) { item in
+                                    PermissionCardView(permission: item)
                                 }
                             }
                             Color.clear.frame(height: 1).id("bottom")
@@ -107,7 +112,7 @@ struct NativeChatView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
-                        if store.busy {
+                        if store.isRunning {
                             ProgressView().controlSize(.small).tint(OCTheme.accent)
                                 .accessibilityLabel("Агент работает")
                         }
@@ -268,7 +273,7 @@ struct NativeChatView: View {
                     .padding(.vertical, 4)
 
                 Button {
-                    if store.busy {
+                    if store.isRunning {
                         store.abort()
                     } else {
                         let value = text
@@ -277,16 +282,17 @@ struct NativeChatView: View {
                         store.send(value)
                     }
                 } label: {
-                    Image(systemName: store.busy ? "stop.fill" : "arrow.up")
+                    Image(systemName: store.isRunning ? "stop.fill" : "arrow.up")
                         .font(.subheadline.weight(.bold))
-                        .foregroundStyle(store.busy ? Color.white : Color.black)
+                        .foregroundStyle(store.isRunning ? Color.white : Color.black)
                         .frame(width: 32, height: 32)
-                        .background(store.busy ? OCTheme.red : OCTheme.accent, in: Circle())
+                        .background(store.isRunning ? OCTheme.red : OCTheme.accent, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(store.busy ? "Остановить" : "Отправить")
-                .disabled(!store.busy && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .opacity(!store.busy && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
+                .accessibilityLabel(store.isRunning ? "Остановить" : "Отправить")
+                .accessibilityHint(store.awaitingPermission ? "Остановка отклоняет запрос на подтверждение" : "")
+                .disabled(!store.isRunning && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .opacity(!store.isRunning && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
