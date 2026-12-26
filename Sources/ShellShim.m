@@ -1,4 +1,5 @@
 #import "ShellShim.h"
+#import "AppLogShim.h"
 #import <ios_system/ios_system.h>
 #include <errno.h>
 #include <pthread.h>
@@ -306,6 +307,8 @@ void OCMShellRunSync(dispatch_block_t block) {
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, kOCMConsoleWait)) != 0) {
         // The block stays queued and finishes on its own; this caller stops waiting instead of hanging.
         NSLog(@"[shell] a console block did not finish in time");
+        OCMLog(@"shell", [NSString stringWithFormat:@"console wait timeout after %.0f s: the block stays queued",
+                          (double)(kOCMConsoleWait / NSEC_PER_SEC)]);
     }
 }
 
@@ -579,6 +582,8 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
                 if (lastThread != 0) pthread_cancel(lastThread);
             }
             if (killStartedAt != nil && -[killStartedAt timeIntervalSinceNow] > kOCMKillGrace) {
+                OCMLog(@"shell", [NSString stringWithFormat:@"kill grace of %.0f s expired, giving up on: %@",
+                                  kOCMKillGrace, OCMLogClip(command, 200)]);
                 abandoned = YES;
                 break;
             }
@@ -616,6 +621,16 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         thread_stdout = NULL;
         thread_stderr = NULL;
         ios_setStreams(NULL, NULL, NULL);
+
+        // Diagnostics only: nothing below changes what the callers see.
+        if (failure != nil) {
+            OCMLog(@"shell", [NSString stringWithFormat:@"command did not start (exit %d): %@ command: %@",
+                              exitCode, failure, OCMLogClip(command, 200)]);
+        }
+        if (abandoned) {
+            OCMLog(@"shell", [NSString stringWithFormat:@"command abandoned: pid %d still holds the console: %@",
+                              pid, OCMLogClip(command, 200)]);
+        }
 
         if (abandoned) {
             // The command may still write into the pipes: leave the streams and the readers to it.
@@ -665,6 +680,10 @@ OCMShellResult *OCMRunCommand(NSString *command,
     OCMShellRunSync(^{
         result = OCMExecuteOnConsole(command ?: @"", cwd ?: @"", assignments ?: @[], stdinBody, shouldKill, output);
     });
+    if (result == nil) {
+        OCMLog(@"shell", [NSString stringWithFormat:@"command did not start: the console thread is unavailable: %@",
+                          OCMLogClip(command, 200)]);
+    }
     return result ?: [[OCMShellResult alloc] initWithExitCode:1
                                                         bytes:[NSData data]
                                                    headLength:0

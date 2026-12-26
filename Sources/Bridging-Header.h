@@ -2,3 +2,4 @@
 #import "BoringHTTP.h"
 #import "GitShim.h"
 #import "PythonShim.h"
+#import "AppLogShim.h"

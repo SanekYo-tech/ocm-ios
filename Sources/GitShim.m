@@ -1,4 +1,5 @@
 #import "GitShim.h"
+#import "AppLogShim.h"
 #import <git2.h>
 #include <stdlib.h>
 #include <string.h>
@@ -347,7 +348,20 @@ BOOL OCMGitIsCommand(NSString *command) {
 
 int OCMGitLastExit(void) { return gExit; }
 
+// Every command ends here, whatever it did: a non-zero exit goes to the log with the command
+// and the start of its output, which carries the error line.
+static NSString *OCMGitRunCommand(NSString *command, NSString *cwd);
+
 NSString *OCMGitRun(NSString *command, NSString *cwd) {
+    NSString *out = OCMGitRunCommand(command, cwd);
+    if (gExit != 0) {
+        OCMLog(@"git", [NSString stringWithFormat:@"exit %d: %@ -> %@",
+                        gExit, OCMLogClip(command, 200), OCMLogClip(out, 200)]);
+    }
+    return out;
+}
+
+static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
     ensureGit();
     gExit = 0;
     gCancel = 0;

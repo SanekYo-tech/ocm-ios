@@ -1,4 +1,5 @@
 #import "BoringHTTP.h"
+#import "AppLogShim.h"
 
 #define BORINGSSL_PREFIX OCMBoring
 #include <openssl/ssl.h>
@@ -65,6 +66,23 @@ static NSError *BoringCancelledError(void) {
 
 static NSError *BoringTimeoutError(void) {
     return BoringError(BoringHTTPErrorCodeTimeout, @"Сервер не отвечает", nil);
+}
+
+/// Name of a `BoringHTTPErrorCode`, for the log.
+static NSString *BoringHTTPCodeName(BoringHTTPErrorCode code) {
+    switch (code) {
+        case BoringHTTPErrorCodeDNS: return @"DNS";
+        case BoringHTTPErrorCodeConnect: return @"Connect";
+        case BoringHTTPErrorCodeTLS: return @"TLS";
+        case BoringHTTPErrorCodeCertificate: return @"Certificate";
+        case BoringHTTPErrorCodeWrite: return @"Write";
+        case BoringHTTPErrorCodeTimeout: return @"Timeout";
+        case BoringHTTPErrorCodeMalformed: return @"Malformed";
+        case BoringHTTPErrorCodeIncomplete: return @"Incomplete";
+        case BoringHTTPErrorCodeCancelled: return @"Cancelled";
+        case BoringHTTPErrorCodeInternal: return @"Internal";
+    }
+    return @"Unknown";
 }
 
 /// Opens a TCP connection to `host:443`, trying every resolved address for at
@@ -633,6 +651,9 @@ NSData * _Nullable BoringHTTPPost(NSString *host,
     if (ctx) SSL_CTX_free(ctx);
 
     if (failure) {
+        OCMLog(@"zen", [NSString stringWithFormat:@"POST %@%@ failed: %@ (%ld): %@",
+                        host, path, BoringHTTPCodeName((BoringHTTPErrorCode)failure.code),
+                        (long)failure.code, failure.localizedDescription]);
         if (error) *error = failure;
         return nil;
     }

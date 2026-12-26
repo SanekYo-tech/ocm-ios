@@ -1,4 +1,5 @@
 #import "PythonShim.h"
+#import "AppLogShim.h"
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <unistd.h>
@@ -734,6 +735,41 @@ static NSString *readCapture(NSString *path) {
 // ---------------------------------------------------------------------------
 // Loading and initialising CPython (interpreter thread only)
 // ---------------------------------------------------------------------------
+// Names of the C API entries that dlsym did not find, for the log.
+static NSString *pythonMissingSymbols(void) {
+    NSMutableArray<NSString *> *missing = [NSMutableArray array];
+    void *entries[][2] = {
+        {(void *)&pSetHome, (void *)"Py_SetPythonHome"},
+        {(void *)&pSetProgram, (void *)"Py_SetProgramName"},
+        {(void *)&pInitEx, (void *)"Py_InitializeEx"},
+        {(void *)&pIsInit, (void *)"Py_IsInitialized"},
+        {(void *)&pVersion, (void *)"Py_GetVersion"},
+        {(void *)&pRunString, (void *)"PyRun_SimpleString"},
+        {(void *)&pErrOccurred, (void *)"PyErr_Occurred"},
+        {(void *)&pErrClear, (void *)"PyErr_Clear"},
+        {(void *)&pDecode, (void *)"Py_DecodeLocale"},
+        {(void *)&pFileFromFd, (void *)"PyFile_FromFd"},
+        {(void *)&pSysSetObject, (void *)"PySys_SetObject"},
+        {(void *)&pSysGetObject, (void *)"PySys_GetObject"},
+        {(void *)&pIncRef, (void *)"Py_IncRef"},
+        {(void *)&pDecRef, (void *)"Py_DecRef"},
+        {(void *)&pGILEnsure, (void *)"PyGILState_Ensure"},
+        {(void *)&pGILRelease, (void *)"PyGILState_Release"},
+        {(void *)&pSaveThread, (void *)"PyEval_SaveThread"},
+        {(void *)&pGetThreadIdent, (void *)"PyThread_get_thread_ident"},
+        {(void *)&pSetAsyncExc, (void *)"PyThreadState_SetAsyncExc"},
+        {(void *)&pAddModule, (void *)"PyImport_AddModule"},
+        {(void *)&pGetAttrString, (void *)"PyObject_GetAttrString"},
+        {(void *)&pLongAsLong, (void *)"PyLong_AsLong"},
+        {(void *)&pImportModule, (void *)"PyImport_ImportModule"},
+        {(void *)&pCallMethod, (void *)"PyObject_CallMethod"},
+    };
+    for (NSUInteger i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
+        if (*(void **)entries[i][0] == NULL) [missing addObject:@((const char *)entries[i][1])];
+    }
+    return missing.count ? [missing componentsJoinedByString:@", "] : @"none";
+}
+
 static NSString *loadPython(void) {
     if (gHandle) return nil;
     NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"Python.framework/Python"];
@@ -747,6 +783,8 @@ static NSString *loadPython(void) {
     gHandle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
     if (!gHandle) {
         const char *err = dlerror();
+        OCMLog(@"python", [NSString stringWithFormat:@"runtime failed to load from %@: %s",
+                           path, err ? err : "unknown"]);
         return [NSString stringWithFormat:@"python3: не удалось загрузить рантайм: %s", err ? err : "unknown"];
     }
 
@@ -779,6 +817,8 @@ static NSString *loadPython(void) {
         !pDecode || !pFileFromFd || !pSysSetObject || !pSysGetObject || !pIncRef || !pDecRef ||
         !pGILEnsure || !pGILRelease || !pSaveThread || !pGetThreadIdent || !pSetAsyncExc ||
         !pAddModule || !pGetAttrString || !pLongAsLong || !pImportModule || !pCallMethod) {
+        OCMLog(@"python", [NSString stringWithFormat:@"runtime loaded, but C API symbols are missing: %@",
+                           pythonMissingSymbols()]);
         dlclose(gHandle);
         gHandle = NULL;
         return @"python3: в рантайме нет нужных C API";
@@ -804,6 +844,7 @@ static NSString *initializePython(void) {
     NSString *lib = [home stringByAppendingPathComponent:@"lib/python3.13"];
     if (![[NSFileManager defaultManager] fileExistsAtPath:[lib stringByAppendingPathComponent:@"os.py"]]) {
         gLoadError = @"python3: стандартная библиотека не встроена";
+        OCMLog(@"python", [NSString stringWithFormat:@"interpreter not started: %@ (looked in %@)", gLoadError, lib]);
         return gLoadError;
     }
 
@@ -823,6 +864,7 @@ static NSString *initializePython(void) {
     wchar_t *wprog = pDecode("python3", NULL);
     if (!whome || !wprog) {
         gLoadError = @"python3: не удалось закодировать путь";
+        OCMLog(@"python", [NSString stringWithFormat:@"interpreter not started: %@ (home %@)", gLoadError, home]);
         return gLoadError;
     }
     // Py_SetPythonHome / Py_SetProgramName keep these pointers: they are deliberately never freed.
@@ -833,6 +875,7 @@ static NSString *initializePython(void) {
     pInitEx(0);
     if (!pIsInit()) {
         gLoadError = @"python3: Py_InitializeEx завершился неудачно";
+        OCMLog(@"python", [NSString stringWithFormat:@"interpreter not started: %@", gLoadError]);
         return gLoadError;
     }
 
@@ -857,6 +900,7 @@ static NSString *initializePython(void) {
     if (pRunString(bootstrap.UTF8String) != 0) {
         pErrClear();
         gLoadError = @"python3: не удалось подготовить sys.path";
+        OCMLog(@"python", [NSString stringWithFormat:@"interpreter not started: %@ (dynload %@, lib %@)", gLoadError, dynload, lib]);
         return gLoadError;
     }
     pErrClear();
@@ -914,7 +958,10 @@ static NSString *runJob(NSString *command, NSString *cwd, int *exitOut) {
         *exitOut = cmd.exitCode;
         return cmd.message ?: @"";
     }
-    if (!gReady) return [(gLoadError ?: @"python3: рантайм недоступен") stringByAppendingString:@"\n"];
+    if (!gReady) {
+        OCMLog(@"python", [NSString stringWithFormat:@"run refused, runtime unavailable: %@", gLoadError ?: @"python3: рантайм недоступен"]);
+        return [(gLoadError ?: @"python3: рантайм недоступен") stringByAppendingString:@"\n"];
+    }
 
     // ---- preparation: plain Foundation / POSIX, no GIL needed ----
     workDir = cwd.length ? cwd : @"/";
@@ -1077,6 +1124,12 @@ cleanup:
     }
     if (restoreCwd) chdir(previousCwd);
     *exitOut = code;
+    // Everything above that bailed out before the interpreter ran leaves stream NULL: those are
+    // the runs that never started, as opposed to scripts that merely failed.
+    if (stream == NULL && gReady && cmd.action == OCMPyActionRun) {
+        OCMLog(@"python", [NSString stringWithFormat:@"run did not start (exit %d): %@ | %@",
+                           code, result, OCMLogClip(command, 200)]);
+    }
     return result;
 }
 
@@ -1123,6 +1176,7 @@ static NSString *ensureInterpreter(void) {
         pthread_attr_destroy(&attributes);
         if (error != 0) {
             gLoadError = [NSString stringWithFormat:@"python3: не удалось запустить поток интерпретатора: %s", strerror(error)];
+            OCMLog(@"python", [NSString stringWithFormat:@"interpreter thread not started: %@", gLoadError]);
             dispatch_semaphore_signal(gInitDone);
         } else {
             pthread_detach(thread);
@@ -1147,6 +1201,7 @@ static void injectInterrupt(unsigned generation) {
         // Pure-Python code sees the exception at its next bytecode boundary.
         if (pSetAsyncExc(ident, gKeyboardInterrupt) == 1) {
             atomic_store(&gCancelDelivered, 1);
+            OCMLog(@"python", @"cancel delivered: KeyboardInterrupt planted in the running script");
         }
     }
     pErrClear();
@@ -1192,6 +1247,8 @@ NSString *OCMPythonRun(NSString *command, NSString *cwd) {
     NSString *initError = ensureInterpreter();
     if (initError) {
         gExit = 1;
+        OCMLog(@"python", [NSString stringWithFormat:@"run did not start, interpreter unavailable: %@ | %@",
+                           initError, OCMLogClip(command, 200)]);
         return [initError stringByAppendingString:@"\n"];
     }
     OCMJob *job = [[OCMJob alloc] init];

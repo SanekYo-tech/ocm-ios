@@ -65,7 +65,7 @@ final class BackgroundKeeper {
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
         } catch {
-            NSLog("BackgroundKeeper: audio session activation failed: \(error)")
+            AppLog.bg.error("audio session activation failed: \(error)")
             return
         }
         lock.lock()
@@ -78,7 +78,7 @@ final class BackgroundKeeper {
                 prepared.prepareToPlay()
                 player = prepared
             } catch {
-                NSLog("BackgroundKeeper: silent player failed: \(error)")
+                AppLog.bg.error("silent player failed: \(error)")
             }
         }
         let current = player
@@ -98,7 +98,7 @@ final class BackgroundKeeper {
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         } catch {
-            NSLog("BackgroundKeeper: audio session deactivation failed: \(error)")
+            AppLog.bg.error("audio session deactivation failed: \(error)")
         }
     }
 

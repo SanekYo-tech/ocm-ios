@@ -525,65 +525,272 @@ struct ConfigEditorView: View {
 }
 
 struct DiagnosticsView: View {
-    @State private var output = ""
-    @State private var busy = false
+    @StateObject private var model = DiagnosticsModel()
+    @State private var crash: CrashSummary?
+    @State private var runTask: Task<Void, Never>?
+    @State private var quickTask: Task<Void, Never>?
+    @State private var quickOutput = ""
+    @State private var quickBusy = false
+    @State private var copied = false
 
-    private var requestInfo: String {
-        let zen = ZenClient.shared
-        let mode: String
-        if zen.isLoggedIn { mode = "аккаунт OpenCode" }
-        else if zen.hasKey { mode = "API-ключ" }
-        else { mode = "анонимный public" }
-        return "Модельных запросов с запуска: \(zen.modelRequestCount)\nРежим: \(mode)\nПоследний: \(zen.lastRequestInfo)"
-    }
+    private static let crashDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "d MMM yyyy, HH:mm:ss"
+        return formatter
+    }()
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Проверка локального окружения. Python загружается динамически: если рантайм не подходит устройству, вы получите ошибку, а не вылет.")
-                    .font(.caption)
-                    .foregroundStyle(OCTheme.muted)
-
-                Text(requestInfo)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(OCTheme.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(OCTheme.bg2, in: RoundedRectangle(cornerRadius: 10))
-
-                VStack(spacing: 8) {
-                    diagButton("Проверить бесплатный доступ (1 запрос)", command: "__probe__")
-                    diagButton("Shell: pwd + ls", command: "pwd; echo ---; ls -la")
-                    diagButton("Python: 6 × 7 (beta)", command: "python3 -c \"print(6*7)\"")
-                    diagButton("Python: версия (beta)", command: "python3 -c \"import sys; print(sys.version)\"")
-                    diagButton("Git: --version", command: "git --version")
-                }
-
-                if busy {
-                    HStack(spacing: 8) {
-                        ProgressView().tint(OCTheme.accent)
-                        Text("Выполняется…").foregroundStyle(OCTheme.muted)
-                    }
-                }
-
-                Text(output.isEmpty ? "Результат появится здесь" : output)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(OCTheme.text)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(OCTheme.code, in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                fullCheck
+                if !model.report.isEmpty { reportCard }
+                lastCrash
+                quickChecks
             }
             .padding(14)
         }
         .background(OCTheme.bg)
         .navigationTitle("Диагностика")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            // Started at launch as well (see CrashReporter); a second start does nothing.
+            CrashReporter.start()
+            crash = CrashReporter.latest()
+        }
+        .onDisappear {
+            // The checks stop at their next await; the report keeps what finished.
+            runTask?.cancel()
+            quickTask?.cancel()
+        }
     }
 
-    private func diagButton(_ title: String, command: String) -> some View {
+    // MARK: header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("OpenCode iOS \(model.facts.version) (\(model.facts.build))")
+                .font(.headline)
+                .foregroundStyle(OCTheme.text)
+            Text("iOS \(model.facts.system) · \(model.facts.model) · работает \(Int(model.facts.uptime)) с")
+                .font(.subheadline)
+                .foregroundStyle(OCTheme.muted)
+            Text("Полная проверка по очереди проверяет всё, что нужно агенту: бандл, Python, shell, git, сеть, Связку ключей и хранилище. Это занимает до минуты и не трогает ваши файлы. Скопируйте отчёт и отправьте его разработчику.")
+                .font(.footnote)
+                .foregroundStyle(OCTheme.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .glassSurface(cornerRadius: 16)
+    }
+
+    // MARK: full check
+
+    private var fullCheck: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                startFullCheck()
+            } label: {
+                HStack(spacing: 8) {
+                    if model.running {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "checklist")
+                            .accessibilityHidden(true)
+                    }
+                    Text(model.running ? "Идёт проверка…" : "Полная проверка")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(OCTheme.accent)
+            .disabled(model.running)
+            .accessibilityLabel(model.running ? "Идёт полная проверка" : "Запустить полную проверку")
+
+            ForEach(model.results) { result in
+                CheckRow(result: result)
+                    .transition(.opacity)
+            }
+            if model.results.isEmpty && !model.running {
+                Text("Ещё не запускалась. Строки появляются по мере завершения проверок; коснитесь строки, чтобы увидеть подробности.")
+                    .font(.caption)
+                    .foregroundStyle(OCTheme.muted)
+            }
+        }
+    }
+
+    private func startFullCheck() {
+        runTask = Task { @MainActor in
+            await model.runAll()
+            crash = CrashReporter.latest()
+        }
+    }
+
+    /// One finished check: the verdict, the title, the time it took, and the detail on tap.
+    private struct CheckRow: View {
+        let result: CheckResult
+        @State private var expanded = false
+
+        private var verdict: String { result.ok ? "пройдено" : "сбой" }
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    withAnimation(.snappy(duration: 0.18)) { expanded.toggle() }
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: result.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(result.ok ? OCTheme.green : OCTheme.red)
+                            .accessibilityHidden(true)
+                        Text(result.title)
+                            .font(.subheadline)
+                            .foregroundStyle(OCTheme.text)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        Text("\(result.milliseconds) мс")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(OCTheme.muted)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(OCTheme.muted)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(verdict): \(result.title)")
+                .accessibilityValue("\(result.milliseconds) миллисекунд, \(result.detail)")
+
+                if expanded {
+                    Text(result.detail)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(OCTheme.muted)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 26)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .ocCard(cornerRadius: 12)
+        }
+    }
+
+    // MARK: report
+
+    private var reportCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Отчёт")
+                .font(.headline)
+                .foregroundStyle(OCTheme.text)
+            HStack(spacing: 10) {
+                Button {
+                    UIPasteboard.general.string = model.report
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
+                } label: {
+                    Label(copied ? "Скопировано" : "Скопировать отчёт", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.subheadline.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .tint(OCTheme.accent)
+                ShareLink(item: model.report) {
+                    Label("Отправить", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .tint(OCTheme.accent)
+                .accessibilityLabel("Поделиться отчётом")
+            }
+            Text(model.report)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(OCTheme.muted)
+                .lineLimit(14)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(12)
+        .ocCard()
+    }
+
+    // MARK: last crash
+
+    private var lastCrash: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Последний краш")
+                .font(.headline)
+                .foregroundStyle(OCTheme.text)
+            if let crash {
+                Text("\(Self.crashDate.string(from: crash.date)) · \(Self.crashKind(crash.kind))")
+                    .font(.caption)
+                    .foregroundStyle(OCTheme.muted)
+                Text(crash.headline)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(OCTheme.red)
+                    .textSelection(.enabled)
+                if !crash.frames.isEmpty {
+                    Text(crash.frames.prefix(10).joined(separator: "\n"))
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(OCTheme.muted)
+                        .textSelection(.enabled)
+                }
+            } else {
+                Text("Крашей не зафиксировано.")
+                    .font(.subheadline)
+                    .foregroundStyle(OCTheme.green)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .ocCard()
+    }
+
+    private static func crashKind(_ kind: String) -> String {
+        switch kind {
+        case "crash": return "краш"
+        case "hang": return "зависание"
+        case "diskWriteException": return "исключение записи на диск"
+        case "exception": return "непойманное исключение"
+        default: return kind
+        }
+    }
+
+    // MARK: quick checks
+
+    private var quickChecks: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Быстрые проверки")
+                .font(.headline)
+                .foregroundStyle(OCTheme.text)
+            VStack(spacing: 8) {
+                quickButton("Shell: pwd", command: "pwd")
+                quickButton("Python: 6 × 7", command: "python3 -c \"print(6*7)\"")
+                quickButton("Git: --version", command: "git --version")
+                quickButton("Доступ к OpenCode Zen (1 запрос)", command: nil)
+            }
+            if quickBusy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).tint(OCTheme.accent)
+                    Text("Выполняется…").font(.caption).foregroundStyle(OCTheme.muted)
+                }
+            }
+            Text(quickOutput.isEmpty ? "Результат появится здесь" : quickOutput)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(OCTheme.text)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(OCTheme.code, in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private func quickButton(_ title: String, command: String?) -> some View {
         Button {
-            run(command)
+            runQuick(title, command: command)
         } label: {
             HStack {
                 Text(title)
@@ -604,32 +811,28 @@ struct DiagnosticsView: View {
             )
         }
         .buttonStyle(.plain)
-        .disabled(busy)
+        .disabled(quickBusy || model.running)
     }
 
-    private func run(_ command: String) {
-        guard !busy else { return }
-        busy = true
-        if command == "__probe__" {
-            output += "\n> проверка OpenCode Zen (реальный запрос, 1 токен)\n"
-            Task {
-                let result = await ZenClient.shared.probeFreeAccess()
-                await MainActor.run {
-                    output += result + "\n"
-                    busy = false
-                }
+    /// One command through the real shell, or the Zen probe when `command` is nil.
+    private func runQuick(_ title: String, command: String?) {
+        guard !quickBusy, !model.running else { return }
+        quickBusy = true
+        let heading = command ?? "запрос к OpenCode Zen"
+        quickOutput += "\n$ \(heading)\n"
+        quickTask = Task { @MainActor in
+            var text: String
+            if let command {
+                let result = await ShellRunner.shared.run(command, cwd: AgentPaths.workspace.path, timeout: 60)
+                text = result.output
+                if !text.hasSuffix("\n") { text += "\n" }
+                if result.code != 0 { text += "[код \(result.code)]\n" }
+            } else {
+                text = await ZenClient.shared.probeFreeAccess() + "\n"
             }
-            return
-        }
-        output += "\n$ \(command)\n"
-        Task.detached(priority: .userInitiated) {
-            let result = await ShellRunner.shared.run(command, cwd: AgentPaths.workspace.path, timeout: 60)
-            await MainActor.run {
-                output += result.output
-                if !result.output.hasSuffix("\n") { output += "\n" }
-                if result.code != 0 { output += "[код \(result.code)]\n" }
-                busy = false
-            }
+            guard !Task.isCancelled else { return }
+            quickOutput += text
+            quickBusy = false
         }
     }
 }
@@ -643,7 +846,9 @@ struct AboutView: View {
     }()
 
     private var version: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
+        let short = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
+        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "?"
+        return "\(short) (\(build))"
     }
 
     var body: some View {
@@ -671,6 +876,11 @@ struct AboutView: View {
                     .foregroundStyle(OCTheme.muted)
             }
             Section {
+                NavigationLink {
+                    DiagnosticsView()
+                } label: {
+                    Label("Диагностика и отчёт", systemImage: "stethoscope")
+                }
                 Link("OpenCode", destination: URL(string: "https://opencode.ai")!)
                 Link("ios_system / a-Shell", destination: URL(string: "https://github.com/holzschu/ios_system")!)
             }
