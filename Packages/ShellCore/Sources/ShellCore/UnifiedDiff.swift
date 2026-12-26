@@ -67,8 +67,9 @@ public enum UnifiedDiff {
             lhs.terminated == rhs.terminated && lhs.text.utf8.elementsEqual(rhs.text.utf8)
         }
 
+        // Byte-equal lines are equal as substrings too, so their hashes agree.
         func hash(into hasher: inout Hasher) {
-            hasher.combine(bytes: text.utf8)
+            hasher.combine(text)
             hasher.combine(terminated)
         }
     }
