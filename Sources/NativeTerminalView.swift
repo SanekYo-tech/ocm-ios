@@ -371,9 +371,11 @@ struct NativeTerminalView: View {
         let workdir = cwd
         ownJobID = UUID()
         screen.open()
+        // Bound before the task: the model is thread-safe, the view is main-actor isolated.
+        let outputTarget = screen
         jobTask = Task { @MainActor in
             let result: ShellResult = await ShellRunner.shared.run(raw, cwd: workdir, timeout: 120) { chunk in
-                screen.feed(chunk)
+                outputTarget.feed(chunk)
             }
             screen.close()
             // `cd` inside the terminal moves the terminal only.
