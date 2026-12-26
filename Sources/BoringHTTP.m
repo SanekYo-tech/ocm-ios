@@ -513,6 +513,12 @@ NSData * _Nullable BoringHTTPPostToPort(UInt16 port,
         // These two extensions, plus BoringSSL's default cipher list and ALPN,
         // reproduce Bun's ClientHello (17 ciphers / 12 extensions).
         SSL_CTX_enable_signed_cert_timestamps(ctx);
+        // The signature algorithms of the reference ClientHello (read off the wire). This
+        // BoringSSL's default list is two entries shorter: no Ed25519, no P-521.
+        SSL_CTX_set1_sigalgs_list(ctx,
+            "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:"
+            "rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha512:ed25519:"
+            "ecdsa_secp521r1_sha512:rsa_pkcs1_sha1");
         ssl = SSL_new(ctx);
         if (!ssl) failure = BoringError(BoringHTTPErrorCodeInternal, @"Не удалось инициализировать TLS", nil);
     }

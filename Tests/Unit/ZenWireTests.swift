@@ -106,7 +106,7 @@ final class ZenWireTests: XCTestCase {
             "Connection: close",
             "Accept: */*",
             "Host: opencode.ai",
-            "Content-Length: 123", ""
+            "Content-Length: 123", "", ""
         ].joined(separator: "\r\n")
         // Dictionaries enumerate in their own order: several passes would show a head that depends on it.
         for _ in 0..<8 {
@@ -135,7 +135,7 @@ final class ZenWireTests: XCTestCase {
     /// `classifyProviderFailure`, then `toSessionError`: the gateway's typed refusals.
     func testRefusalsAreSortedAsTheOfficialClientSortsThem() {
         func refusal(_ status: Int, _ type: String) -> ZenError {
-            let body = "{\"type\":\"error\",\"error\":{\"type\":\"(type)\",\"message\":\"Free usage limit reached.\"}}"
+            let body = "{\"type\":\"error\",\"error\":{\"type\":\"\\(type)\",\"message\":\"Free usage limit reached.\"}}"
             return ZenError(status: status, message: "Free usage limit reached.", body: body)
         }
         XCTAssertEqual(refusal(429, "FreeUsageLimitError").kind, .freeLimit)
@@ -281,7 +281,7 @@ final class ZenWireTests: XCTestCase {
 
         // The prompt: the official text, without the Code Mode part, with this device filled in.
         let system = profile.system(model: "big-pickle")
-        XCTAssertTrue(system.hasPrefix("You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish your goals using the tools you have available.\n\n# Harness\n"), String(system.prefix(200)))
+        XCTAssertTrue(system.hasPrefix("You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n\n# Harness\n"), String(system.prefix(200)))
         XCTAssertTrue(system.contains("# Communication\n"), system)
         XCTAssertTrue(system.contains("# Working in codebases\n"), system)
         XCTAssertTrue(system.contains("# Your Model\n- Name: Big Pickle\n- Provider ID: opencode\n- Model ID: big-pickle"), system)

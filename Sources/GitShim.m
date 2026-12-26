@@ -679,6 +679,30 @@ static void refuseOverwrite(NSArray<NSString *> *paths, NSMutableString *out) {
     [out appendString:@"hint: git stash is not supported on iOS; commit the changes instead\n"];
 }
 
+// Points whatever HEAD names — a branch, or HEAD itself when detached — at `target`,
+// with `message` in the reflog. A branch that does not exist yet is created.
+// git2/refs.h: GIT_EXTERN(int) git_reference_lookup(git_reference **out, git_repository *repo, const char *name); GIT_EXTERN(git_reference_t) git_reference_type(const git_reference *ref); GIT_EXTERN(const char *) git_reference_symbolic_target(const git_reference *ref); GIT_EXTERN(int) git_reference_create(git_reference **out, git_repository *repo, const char *name, const git_oid *id, int force, const char *log_message); GIT_EXTERN(void) git_reference_free(git_reference *ref);
+// git2/repository.h: GIT_EXTERN(int) git_repository_set_head_detached(git_repository *repo, const git_oid *commit_oid);
+static BOOL moveHead(git_repository *repo, const git_oid *target, NSString *message, NSMutableString *out) {
+    git_reference *head = NULL;
+    BOOL done = NO;
+    if (git_reference_lookup(&head, repo, "HEAD") == 0 && head) {
+        if (git_reference_type(head) == GIT_REFERENCE_SYMBOLIC) {
+            const char *name = git_reference_symbolic_target(head);
+            git_reference *branch = NULL;
+            if (name && git_reference_create(&branch, repo, name, target, 1, message.UTF8String) == 0) {
+                done = YES;
+                if (branch) git_reference_free(branch);
+            }
+        } else {
+            done = git_repository_set_head_detached(repo, target) == 0;
+        }
+        git_reference_free(head);
+    }
+    if (!done) errorLine(out, [NSString stringWithFormat:@"the files were updated but HEAD could not be moved: %@", lastGitError()]);
+    return done;
+}
+
 // `git diff --stat` between two trees (NULL is an empty tree), appended to `out`.
 // git2/diff.h: GIT_EXTERN(int) git_diff_get_stats(git_diff_stats **out, git_diff *diff); GIT_EXTERN(int) git_diff_stats_to_buf(git_buf *out, const git_diff_stats *stats, git_diff_stats_format_t format, size_t width); GIT_EXTERN(void) git_diff_stats_free(git_diff_stats *stats);
 static void printDiffStat(git_repository *repo, git_tree *oldTree, git_tree *newTree, NSMutableString *out) {
@@ -743,6 +767,9 @@ static void fastForward(git_repository *repo, git_annotated_commit *their, BOOL 
                 // every later pull would refuse to start. A fast-forward has no merge state.
                 // git2/repository.h: GIT_EXTERN(int) git_repository_state_cleanup(git_repository *repo);
                 git_repository_state_cleanup(repo);
+                // git_merge checks a fast-forward out and leaves the branch where it was: the
+                // next pull would find a working copy ahead of HEAD and refuse to touch it.
+                moveHead(repo, newOid, @"pull: Fast-forward", out);
                 [out appendFormat:@"Updating %@..%@\nFast-forward\n", unborn ? @"0000000" : shortOID(&oldOid), shortOID(newOid)];
                 if (!noStat) printDiffStat(repo, oldTree, newTree, out);
             }
@@ -1121,11 +1148,14 @@ static void runPush(git_repository *repo, NSArray<NSString *> *args, NSMutableSt
             // confirms the update independently of the per-ref callback.
             git_oid before;
             BOOL hadBefore = remoteTip(&before, remote, remoteRef);
-            BOOL moved = (hadBefore && localOid && !git_oid_equal(&before, localOid));
+            BOOL same = (hadBefore && localOid && git_oid_equal(&before, localOid));
+            BOOL moved = (hadBefore && localOid && !same);
+            // A ref the server already has at that commit is reported as pushed all the same:
+            // the tips tell "nothing to send" apart.
             if (transfer.rejectedRefs > 0) {
                 [out appendFormat:@"To %@\n ! [rejected]        %@ -> %@ (%@)\n", url, branchName, branchName, transfer.rejectReason ?: @""];
                 errorLine(out, [NSString stringWithFormat:@"failed to push some refs to '%@'", url]);
-            } else if (moved || transfer.pushedRefs > 0) {
+            } else if (moved || (!hadBefore && transfer.pushedRefs > 0)) {
                 if (hadBefore) {
                     [out appendFormat:@"To %@\n   %@..%@  %@ -> %@\n", url, shortOID(&before), shortOID(localOid), branchName, branchName];
                 } else {
