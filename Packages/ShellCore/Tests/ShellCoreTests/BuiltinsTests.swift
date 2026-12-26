@@ -327,7 +327,7 @@ final class BuiltinsTests: XCTestCase {
     // MARK: dispatcher
 
     func testLookup() {
-        let names = ["cd", "pwd", "echo", "uname", "id", "true", "false", "exit", ":"]
+        let names = ["cd", "pwd", "echo", "uname", "id", "cut", "true", "false", "exit", ":"]
         for name in names {
             let builtin = Builtins.lookup(name: name)
             XCTAssertNotNil(builtin, name)

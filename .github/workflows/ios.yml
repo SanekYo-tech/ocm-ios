@@ -164,7 +164,7 @@ jobs:
             echo "### Size (KB): python / Frameworks / app binary"
             echo "- before: $BEFORE"
             echo "- after: $(size)"
-          } >> "$GITHUB_SUMMARY"
+          } >> "$GITHUB_STEP_SUMMARY"
 
           # Every nested Mach-O file needs at least an ad-hoc signature before
           # sideloaders re-sign the app; lib-dynload is not a location
