@@ -612,22 +612,27 @@ static int fetchFromRemote(git_remote *remote, NSArray<NSString *> *refspecs, gi
 
 // The local branch HEAD points at (NULL when HEAD is detached or unborn) and its short name
 // (nil when detached). The result must be freed with git_reference_free.
-// git2/refs.h: GIT_EXTERN(const char *) git_reference_symbolic_target(const git_reference *ref); GIT_EXTERN(int) git_reference_lookup(git_reference **out, git_repository *repo, const char *name);
+// git2/refs.h: GIT_EXTERN(const char *) git_reference_name(const git_reference *ref); GIT_EXTERN(const char *) git_reference_symbolic_target(const git_reference *ref); GIT_EXTERN(int) git_reference_lookup(git_reference **out, git_repository *repo, const char *name);
 // git2/branch.h: GIT_EXTERN(int) git_branch_lookup(git_reference **out, git_repository *repo, const char *branch_name, git_branch_t branch_type);
 static git_reference *headBranch(git_repository *repo, NSString **nameOut) {
-    git_reference *head = NULL, *branch = NULL;
-    const char *symbolic = NULL;
+    git_reference *head = NULL, *symbolicHead = NULL, *branch = NULL;
+    NSString *name = nil;
     if (git_repository_head(&head, repo) == 0 && head) {
-        symbolic = git_reference_symbolic_target(head);
-    } else if (headUnborn(repo)) {
-        if (head) git_reference_free(head);
-        head = NULL;
-        if (git_reference_lookup(&head, repo, "HEAD") == 0 && head) symbolic = git_reference_symbolic_target(head);
+        // In libgit2 1.1.0 this is the reference HEAD resolves to, with no symbolic target
+        // of its own: it is named after the branch when HEAD is attached, and plain "HEAD"
+        // when it is detached. Reading the symbolic target here made every branch look detached.
+        NSString *resolved = [NSString stringWithUTF8String:git_reference_name(head) ?: ""];
+        if ([resolved hasPrefix:@"refs/heads/"]) name = shortRefName(resolved);
+    } else if (headUnborn(repo) && git_reference_lookup(&symbolicHead, repo, "HEAD") == 0 && symbolicHead) {
+        // No commit yet: the branch is the one HEAD names.
+        const char *symbolic = git_reference_symbolic_target(symbolicHead);
+        if (symbolic) name = shortRefName([NSString stringWithUTF8String:symbolic]);
     }
     if (head) git_reference_free(head);
-    if (symbolic) {
-        *nameOut = shortRefName([NSString stringWithUTF8String:symbolic]);
-        git_branch_lookup(&branch, repo, (*nameOut).UTF8String, GIT_BRANCH_LOCAL);
+    if (symbolicHead) git_reference_free(symbolicHead);
+    if (name) {
+        *nameOut = name;
+        git_branch_lookup(&branch, repo, name.UTF8String, GIT_BRANCH_LOCAL);
     }
     return branch;
 }
