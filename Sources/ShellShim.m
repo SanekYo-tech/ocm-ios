@@ -490,6 +490,7 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         NSString *failure = nil;
         NSDate *killStartedAt = nil;
         NSDate *startedAt = nil;
+        BOOL (^stopRequested)(void) = nil;
         int exitCode = 0;
         int systemResult = 0;
         int pid = 0;
@@ -614,7 +615,7 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         pthread_t stage = (last != previousLast && (intptr_t)last > 0) ? last : 0;
         // A caller that passes no `shouldKill` still gets a bound: the longest a job may run
         // plus the grace, so one runaway command never holds the console for good.
-        BOOL (^stopRequested)(void) = shouldKill ?: ^BOOL {
+        stopRequested = shouldKill ?: ^BOOL {
             return -[startedAt timeIntervalSinceNow] > kOCMDefaultCommandLimit;
         };
 
