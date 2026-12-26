@@ -7,8 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The build needs to read only. Publishing is a separate job that asks for write access
+# on its own, so no step of a branch or pull-request build ever holds a token that can.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -226,9 +228,24 @@ jobs:
             Vendor/BoringSSL/include
           key: ${{ steps.bssl.outputs.cache-primary-key }}
 
+  publish:
+    # Only real pushes to main may publish; branch and PR builds are test builds.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: "1.1.0"
+    steps:
+      - name: Download the build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          # The IPA, its checksum and the dSYM archive share this name and prefix.
+          name: OpenCode-iOS-unsigned
+          path: ${{ runner.temp }}/release
       - name: Publish release
-        # Only real pushes to main may publish; branch and PR builds are test builds.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ios-build-${{ github.run_number }}
@@ -246,7 +263,6 @@ jobs:
             Требования: iOS 17+, arm64. Liquid Glass — на iOS 26; на iOS 17–18 используется material-fallback.
 
             Ограничения iOS: нет Node/npm и компиляторов; Python работает без pip, но с ssl/sqlite3; терминал использует встроенный набор Unix-команд.
-          # The IPA, its checksum and the dSYM archive when the build produced one.
-          files: ${{ runner.temp }}/OpenCode-iOS-*
+          files: ${{ runner.temp }}/release/OpenCode-iOS-*
           make_latest: true
           fail_on_unmatched_files: true

@@ -80,7 +80,7 @@ GitHub Actions, macOS-раннер, Xcode 26, [XcodeGen](https://github.com/yona
 4. Перенести `python/lib/python3.13/lib-dynload/*.so` в `Frameworks/Python.framework/lib-dynload/` и подписать каждый файл ad-hoc (`codesign -s -`), иначе на устройстве не загрузятся `ssl`, `sqlite3`, `zlib` и другие бинарные модули.
 5. Упаковать `Payload/OpenCodeMobile.app` в `.ipa`: `ditto -c -k --keepParent Payload app.ipa`.
 
-Релиз публикуется только при push в `main`; сборки веток и pull request — тестовые. Логика шелла покрыта тестами: `swift test` в `Packages/ShellCore` (CI-джоб «ShellCore tests» на Linux).
+Релиз публикуется только при push в `main` — отдельной джобой, которая одна получает право на запись; сама сборка работает с токеном только на чтение. Сборки веток и pull request — тестовые. Тесты: `swift test` в `Packages/ShellCore` (джоба «ShellCore tests» на Linux) и джоба «Simulator tests» — на симуляторе iPhone выполняются шеймы git и Python, внешние команды терминала, хранилище сессий и транспорт.
 
 ## Лицензии
 
