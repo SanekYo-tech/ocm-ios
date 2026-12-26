@@ -55,7 +55,9 @@ final class CrashReporter: NSObject, MXMetricManagerSubscriber {
         startLock.unlock()
         guard first else { return }
         MXMetricManager.shared.add(shared)
-        let previous = NSSetUncaughtExceptionHandler { exception in
+        // The setter returns nothing on this platform; read the previous handler first.
+        let previous = NSGetUncaughtExceptionHandler()
+        NSSetUncaughtExceptionHandler { exception in
             CrashReporter.writeUncaught(exception)
             CrashReporter.previousHandler?(exception)
         }
