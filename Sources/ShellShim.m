@@ -16,10 +16,12 @@ static const NSUInteger kOCMHeadBytes = 64 * 1024;
 static const NSUInteger kOCMTailBytes = 512 * 1024;
 // A command that is still running this long after a stop was requested is left to itself.
 static const NSTimeInterval kOCMKillGrace = 10.0;
-// How long a stopped thread gets to honour pthread_cancel before it is signalled instead:
-// an ordinary command is blocked in a cancellation point and ends at once, so this only
-// delays the stop of a command that ignores cancellation.
+// How long a stopped thread gets to honour pthread_cancel before its wait is interrupted
+// instead: an ordinary command is blocked in a cancellation point and ends at once, so this
+// only delays the stop of a command that ignores cancellation.
 static const NSTimeInterval kOCMKillEscalation = 0.7;
+// How often such a wait is interrupted, until the thread ends or the grace period runs out.
+static const NSTimeInterval kOCMNudgeInterval = 0.2;
 // How long a command may run when its caller names no limit of its own: the job maximum.
 static const NSTimeInterval kOCMDefaultCommandLimit = 10 * 60.0;
 // How long a pipe reader may need to see EOF once the command has ended.
@@ -257,14 +259,13 @@ static atomic_int gRunning = 0;
 // of its functions spin on this counter, which its libc replacement exports.
 extern _Atomic(int) cleanup_counter;
 
-/// Ends the thread it runs on. pthread_cancel only acts at a cancellation point, and a command
-/// can wait where there is none: `tail -f` sits in kevent() until its file changes. Once the
-/// console escalates, this runs on that thread and ends it the way ios_exit does, so that
-/// ios_system's own cleanup releases the pid. Only `pthread_exit` is called, nothing else is
-/// touched: signal handlers must stay async-signal-safe.
+/// Interrupts the wait of the thread it runs on and nothing else: the syscall reports EINTR, and
+/// the command decides what to do with that. `tail -f` treats a failed kevent() as fatal and
+/// leaves through ios_exit, so ios_system's own cleanup runs as for any ended command. The
+/// handler never ends the thread itself: a pthread_exit from here tore the thread out of that
+/// cleanup and left its pid taken.
 static void OCMStopSignalHandler(int signalNumber) {
     (void)signalNumber;
-    pthread_exit(NULL);
 }
 
 /// Waits, with a bound, for a command's cleanup to finish. `NO` when one is wedged: a thread
@@ -376,9 +377,10 @@ void OCMShellInit(NSString *root) {
                 joinMainThread = false;
                 sideLoading = true;
 
-                // A command that ignores pthread_cancel is ended by a signal instead (see the
-                // wait loop in `OCMExecuteOnConsole`). Dispositions are process-wide; nothing
-                // else in this app uses SIGUSR1.
+                // The wait of a command that ignores pthread_cancel is interrupted by a signal
+                // instead (see the wait loop in `OCMExecuteOnConsole`). Dispositions are
+                // process-wide; nothing else in this app uses SIGUSR1. No SA_RESTART: the point
+                // of the signal is the EINTR.
                 struct sigaction stop;
                 memset(&stop, 0, sizeof(stop));
                 stop.sa_handler = OCMStopSignalHandler;
@@ -532,7 +534,7 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         BOOL rootCancelled = NO;
         BOOL stageCancelled = NO;
         BOOL rootSignalled = NO;
-        BOOL stageSignalled = NO;
+        NSDate *nudgedAt = nil;
         BOOL slowLogged = NO;
 
         atomic_store(&gRunning, 1);
@@ -669,29 +671,35 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
                 // cancellation could land inside the thread's cleanup handler and leave it
                 // half-done.
                 // pthread_cancel only acts at a cancellation point, and a command may wait where
-                // there is none (`tail -f` sits in kevent() until its file changes). A thread
-                // still there kOCMKillEscalation later gets one signal instead, whose handler ends
-                // it the way ios_exit does; one that ignores even that is left to the grace period.
-                // ios_system counts the cleanups in progress: a thread already in its cleanup is
-                // ending on its own, and a second exit inside that handler would re-enter it.
-                BOOL escalate = (-[killStartedAt timeIntervalSinceNow] > kOCMKillEscalation) && cleanup_counter == 0;
+                // there is none (`tail -f` sits in kevent() until its file changes). Such a thread
+                // is interrupted by a signal instead, every 0.2 s from kOCMKillEscalation on: the
+                // wait returns EINTR, and a command with nothing to fall back to ends by itself
+                // and cleans up. A thread that keeps going is left to the grace period. One that
+                // is already in its cleanup is left alone: ios_system counts the cleanups in progress.
+                BOOL escalate = -[killStartedAt timeIntervalSinceNow] > kOCMKillEscalation;
+                if (escalate && nudgedAt == nil) nudgedAt = [NSDate date];
+                BOOL nudge = (nudgedAt != nil && -[nudgedAt timeIntervalSinceNow] >= kOCMNudgeInterval
+                              && cleanup_counter == 0);
                 if ((intptr_t)running > 0) {
                     if (!rootCancelled) {
                         rootCancelled = YES;
                         pthread_cancel(running);
-                    } else if (!rootSignalled && escalate) {
-                        rootSignalled = YES;
-                        OCMLog(@"shell", [NSString stringWithFormat:@"cancel had no effect, signalling the thread of: %@",
-                                          OCMLogClip(command, 200)]);
+                    } else if (nudge) {
+                        if (!rootSignalled) {
+                            rootSignalled = YES;
+                            OCMLog(@"shell", [NSString stringWithFormat:@"cancel had no effect, interrupting the wait of: %@",
+                                              OCMLogClip(command, 200)]);
+                        }
                         pthread_kill(running, SIGUSR1);
+                        nudgedAt = [NSDate date];
                     }
                 } else if (stage != 0 && ios_getLastThreadId() == stage) {
                     if (!stageCancelled) {
                         stageCancelled = YES;
                         pthread_cancel(stage);
-                    } else if (!stageSignalled && escalate) {
-                        stageSignalled = YES;
+                    } else if (nudge) {
                         pthread_kill(stage, SIGUSR1);
+                        nudgedAt = [NSDate date];
                     }
                 }
             }
