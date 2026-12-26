@@ -274,7 +274,16 @@ func shortError(_ error: Error) -> String {
 // Every accessor takes `lock`, so the store is safe to use from any thread; the
 // conformance states that instead of relying on per-capture annotations.
 final class AgentStore: @unchecked Sendable {
-    static let shared = AgentStore()
+    static let shared = AgentStore(directory: AgentPaths.stateDir)
+
+    /// The on-disk layout version, written into every file. Format 1 kept the whole
+    /// store in one `sessions.json`.
+    private static let formatVersion = 2
+
+    /// The characters a session id may consist of (see `isSafeFileName`).
+    private static let fileNameCharacters = CharacterSet(
+        charactersIn: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-"
+    )
 
     private let lock = NSRecursiveLock()
     private let writeLock = NSLock()
@@ -288,15 +297,51 @@ final class AgentStore: @unchecked Sendable {
     private var diffs: [String: [[String: Any]]] = [:]
     private var statuses: [String: String] = [:]
     private var reverted: [String: [[String: Any]]] = [:]
-    private let fileURL: URL
+
+    /// Format 2: `sessions/index.json` lists the sessions, and every session that has
+    /// content keeps it in `sessions/<sessionID>.json`, both below the state directory.
+    private let sessionsDirectory: URL
+    private let indexURL: URL
+    private let indexBackupURL: URL
+    private let legacyFileURL: URL
+    private let migratedFileURL: URL
+
+    /// What the next save has to write (guarded by `lock`): the index once the list
+    /// changed, the file of each session marked dirty, and the files of deleted sessions.
+    private var indexDirty = false
+    private var dirtySessions: Set<String> = []
+    private var removedSessions: Set<String> = []
+    /// A format-1 file was read, but could not be renamed yet.
+    private var legacyPending = false
 
     /// A stored diff is at most this many characters; the note that says so follows the cut.
     private static let diffLimit = 120_000
 
+    /// What one session file holds.
+    private struct Content {
+        var messages: [[String: Any]] = []
+        var todos: [[String: Any]] = []
+        var diffs: [[String: Any]] = []
+
+        var isEmpty: Bool { messages.isEmpty && todos.isEmpty && diffs.isEmpty }
+
+        /// The file as it is written: compact JSON in the layout of version 2.
+        func body(id: String) -> [String: Any] {
+            ["version": AgentStore.formatVersion, "id": id,
+             "messages": messages, "todos": todos, "diffs": diffs]
+        }
+    }
+
     /// Cheap: no file IO. `ensureLoaded()` loads on a background queue; the
-    /// synchronous accessors load on demand instead.
-    private init() {
-        fileURL = AgentPaths.stateDir.appendingPathComponent("sessions.json")
+    /// synchronous accessors load on demand instead. `directory` is the state directory
+    /// that holds `sessions/`; it is created when the store first loads.
+    init(directory: URL) {
+        let folder = directory.appendingPathComponent("sessions", isDirectory: true)
+        sessionsDirectory = folder
+        indexURL = folder.appendingPathComponent("index.json")
+        indexBackupURL = folder.appendingPathComponent("index.json.bak")
+        legacyFileURL = directory.appendingPathComponent("sessions.json")
+        migratedFileURL = directory.appendingPathComponent("sessions.json.migrated-v1")
     }
 
     // MARK: - loading
@@ -333,23 +378,95 @@ final class AgentStore: @unchecked Sendable {
         isLoaded = true
     }
 
-    /// Caller holds `lock`. An unreadable or foreign file is moved aside for the user
-    /// instead of being overwritten with an empty store.
+    /// Caller holds `lock`. A format-1 store is converted first; its content is then in
+    /// memory and nothing more is read.
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
-        if decode(data) { return }
-        let parts = Calendar(identifier: .gregorian).dateComponents(
-            [.year, .month, .day, .hour, .minute, .second], from: Date()
-        )
-        let stamp = String(format: "%04d%02d%02d-%02d%02d%02d",
-                           parts.year ?? 0, parts.month ?? 0, parts.day ?? 0,
-                           parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
-        let aside = AgentPaths.stateDir.appendingPathComponent("sessions.json.corrupt-" + stamp)
-        try? FileManager.default.moveItem(at: fileURL, to: aside)
+        try? FileManager.default.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
+        if migrateFromLegacyFile() { return }
+        loadIndex()
+        loadSessionFiles()
+    }
+
+    /// Caller holds `lock`. The index lists the sessions. One that is not ours is moved
+    /// aside for the user, and the backup is tried before the list is given up: a bad
+    /// write costs at most the list as it was before it. An index that is missing or was
+    /// not ours is written again at the next save.
+    private func loadIndex() {
+        if let data = try? Data(contentsOf: indexURL), let list = Self.decodeIndex(data) {
+            sessions = list
+            return
+        }
+        if FileManager.default.fileExists(atPath: indexURL.path) {
+            Self.moveAside(indexURL)
+        }
+        indexDirty = true
+        if let backup = try? Data(contentsOf: indexBackupURL), let list = Self.decodeIndex(backup) {
+            sessions = list
+        }
+    }
+
+    /// Caller holds `lock`. Every session file in the folder is read, whether the index
+    /// lists the session or not, so that nothing on disk is out of reach. A file that is
+    /// not ours is moved aside and its session starts empty; the other files still load.
+    private func loadSessionFiles() {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: sessionsDirectory.path)) ?? []
+        for name in names {
+            guard name.hasSuffix(".json"), name != "index.json" else { continue }
+            let id = String(name.dropLast(".json".count))
+            // Only an id that is a safe file name is ours to touch; anything else is left alone.
+            guard Self.isSafeFileName(id) else { continue }
+            let url = sessionsDirectory.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: url) else { continue }
+            guard let content = Self.decodeSession(data, id: id) else {
+                Self.moveAside(url)
+                continue
+            }
+            messages[id] = content.messages
+            todos[id] = content.todos
+            diffs[id] = content.diffs
+        }
+    }
+
+    /// Caller holds `lock`. A format-1 store, one `sessions.json` with everything in it,
+    /// is converted the first time the new layout is missing. Returns true when the decoded
+    /// content is now in memory. The old file is renamed only after every new file is on
+    /// disk; until then it stays where it is, and the next launch tries again.
+    private func migrateFromLegacyFile() -> Bool {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: indexURL.path), fm.fileExists(atPath: legacyFileURL.path),
+              let data = try? Data(contentsOf: legacyFileURL) else { return false }
+        guard decodeLegacy(data) else {
+            // Not our file: it is kept for the user, the way a damaged index is.
+            Self.moveAside(legacyFileURL)
+            return false
+        }
+        legacyPending = true
+        // Written right away, by the rule of every save: the content files first and the
+        // index last, so that a failed write leaves no index behind. No write can be in
+        // flight for this store before it is loaded, so `writeLock` is not needed here.
+        try? fm.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
+        let ids = contentIDs
+        var complete = true
+        for id in ids {
+            // An id that is not a safe file name is skipped: such a session lives in memory only.
+            guard Self.isSafeFileName(id) else { continue }
+            let content = contentOf(id)
+            if !Self.writeFile(content.body(id: id), to: sessionFileURL(id)) { complete = false }
+        }
+        if complete { complete = writeIndex(sessions) }
+        if complete, Self.move(legacyFileURL, to: migratedFileURL) {
+            legacyPending = false
+        } else {
+            // Tried again by the next save, and by the next launch while there is no index.
+            indexDirty = true
+            dirtySessions = Set(ids)
+        }
+        return true
     }
 
     /// Caller holds `lock`. Returns false when the file is not ours.
-    private func decode(_ data: Data) -> Bool {
+    private func decodeLegacy(_ data: Data) -> Bool {
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let list = obj["sessions"] as? [[String: Any]] else { return false }
         // Files written before the `version` field existed are accepted.
@@ -367,11 +484,54 @@ final class AgentStore: @unchecked Sendable {
         return true
     }
 
-    // MARK: - saving
-
-    private var payload: [String: Any] {
-        ["version": 1, "sessions": sessions, "messages": messages, "todos": todos, "diffs": diffs]
+    /// The sessions of an index, or nil when the file is not ours.
+    private static func decodeIndex(_ data: Data) -> [[String: Any]]? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return obj["sessions"] as? [[String: Any]]
     }
+
+    /// The content of the session file for `id`, or nil when the file is not ours: unreadable,
+    /// without the session's own id, or with a key that is not a list of objects.
+    private static func decodeSession(_ data: Data, id: String) -> Content? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (obj["id"] as? String) == id else { return nil }
+        let msgs = obj["messages"] as? [[String: Any]]
+        let tds = obj["todos"] as? [[String: Any]]
+        let dfs = obj["diffs"] as? [[String: Any]]
+        if obj["messages"] != nil && msgs == nil { return nil }
+        if obj["todos"] != nil && tds == nil { return nil }
+        if obj["diffs"] != nil && dfs == nil { return nil }
+        // A record that already has today's shape is left as it is by the conversion.
+        return Content(messages: msgs ?? [], todos: tds ?? [], diffs: (dfs ?? []).map(Self.currentDiff))
+    }
+
+    /// Session ids come from `newSessionID()`: hex and base62 characters, safe as file
+    /// names. An id with anything else in it is never used for a file. `index` is the
+    /// index's own name.
+    private static func isSafeFileName(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 128 && id != "index"
+            && id.rangeOfCharacter(from: fileNameCharacters.inverted) == nil
+    }
+
+    private func sessionFileURL(_ id: String) -> URL {
+        sessionsDirectory.appendingPathComponent(id + ".json")
+    }
+
+    /// Caller holds `lock`. Every session that has content, listed or not.
+    private var contentIDs: [String] {
+        var ids = Set<String>()
+        for (id, list) in messages where !list.isEmpty { ids.insert(id) }
+        for (id, list) in todos where !list.isEmpty { ids.insert(id) }
+        for (id, list) in diffs where !list.isEmpty { ids.insert(id) }
+        return ids.sorted()
+    }
+
+    /// Caller holds `lock`.
+    private func contentOf(_ id: String) -> Content {
+        Content(messages: messages[id] ?? [], todos: todos[id] ?? [], diffs: diffs[id] ?? [])
+    }
+
+    // MARK: - saving
 
     /// Coalesces a burst of mutations into one write half a second later. Caller holds `lock`.
     private func scheduleSave() {
@@ -379,6 +539,12 @@ final class AgentStore: @unchecked Sendable {
         let item = DispatchWorkItem { [weak self] in self?.write() }
         pendingSave = item
         saveQueue.asyncAfter(deadline: .now() + 0.5, execute: item)
+    }
+
+    /// Caller holds `lock`. The content of `id` changed: its file goes out with the next save.
+    private func markDirty(_ id: String) {
+        _ = removedSessions.remove(id)
+        dirtySessions.insert(id)
     }
 
     /// Writes synchronously, cancelling any pending autosave.
@@ -397,22 +563,125 @@ final class AgentStore: @unchecked Sendable {
         saveNow()
     }
 
-    /// Serialised by `writeLock`; the state lock is only held for the snapshot.
+    /// Serialised by `writeLock`; the state lock is only held for the snapshot. Only the
+    /// index and the session files that changed are written, the files before the index,
+    /// so that the list never names a session whose content is not on disk. Whatever could
+    /// not be written stays marked and is tried again at the next save.
     private func write() {
         writeLock.lock()
         defer { writeLock.unlock() }
         lock.lock()
-        let obj = payload
-        lock.unlock()
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) else { return }
-        let fm = FileManager.default
-        // The previous file is kept as sessions.json.bak; the new one replaces it atomically.
-        let backup = fileURL.appendingPathExtension("bak")
-        try? fm.removeItem(at: backup)
-        if fm.fileExists(atPath: fileURL.path) {
-            try? fm.copyItem(at: fileURL, to: backup)
+        let index: [[String: Any]]? = indexDirty ? sessions : nil
+        indexDirty = false
+        let ids = dirtySessions.sorted()
+        dirtySessions.removeAll()
+        let removed = removedSessions.sorted()
+        removedSessions.removeAll()
+        let renameLegacy = legacyPending
+        var files: [(id: String, body: [String: Any])] = []
+        var empty: [String] = []
+        for id in ids {
+            // An id that is not a safe file name is skipped: such a session lives in memory only.
+            guard Self.isSafeFileName(id) else { continue }
+            let content = contentOf(id)
+            // A session left without content has no file.
+            if content.isEmpty {
+                empty.append(id)
+            } else {
+                files.append((id, content.body(id: id)))
+            }
         }
-        try? data.write(to: fileURL, options: .atomic)
+        lock.unlock()
+
+        let fm = FileManager.default
+        try? fm.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
+
+        // Deleted sessions lose their file first; a listed session never loses its own.
+        var stillThere: [String] = []
+        for id in removed where Self.isSafeFileName(id) {
+            if !Self.removeFile(at: sessionFileURL(id)) { stillThere.append(id) }
+        }
+        var failed: [String] = []
+        for id in empty where !Self.removeFile(at: sessionFileURL(id)) {
+            failed.append(id)
+        }
+        for file in files where !Self.writeFile(file.body, to: sessionFileURL(file.id)) {
+            failed.append(file.id)
+        }
+        let contentOnDisk = failed.isEmpty && stillThere.isEmpty
+        var indexOnDisk = true
+        if let index {
+            indexOnDisk = contentOnDisk && writeIndex(index)
+        }
+
+        lock.lock()
+        dirtySessions.formUnion(failed)
+        removedSessions.formUnion(stillThere)
+        if !indexOnDisk { indexDirty = true }
+        // The format-1 file goes once the new layout is complete, not before.
+        if renameLegacy, contentOnDisk, indexOnDisk, Self.move(legacyFileURL, to: migratedFileURL) {
+            legacyPending = false
+        }
+        lock.unlock()
+    }
+
+    /// Replaces the index atomically and keeps the previous one as `index.json.bak`, only
+    /// when that one is a readable index, so that a damaged file never replaces the backup.
+    /// False when the index on disk was not replaced.
+    private func writeIndex(_ list: [[String: Any]]) -> Bool {
+        let body: [String: Any] = ["version": Self.formatVersion, "sessions": list]
+        let fm = FileManager.default
+        if let previous = try? Data(contentsOf: indexURL), Self.decodeIndex(previous) != nil {
+            try? fm.removeItem(at: indexBackupURL)
+            try? fm.copyItem(at: indexURL, to: indexBackupURL)
+        }
+        return Self.writeFile(body, to: indexURL)
+    }
+
+    // MARK: - files
+
+    /// Compact JSON, written to a temporary sibling that replaces the target atomically.
+    /// False when the target was not replaced.
+    private static func writeFile(_ body: [String: Any], to url: URL) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        do {
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Removes the file if there is one; false only when it is still there afterwards.
+    private static func removeFile(at url: URL) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return true }
+        try? fm.removeItem(at: url)
+        return !fm.fileExists(atPath: url.path)
+    }
+
+    /// Renames a file; false when it is still where it was.
+    private static func move(_ from: URL, to: URL) -> Bool {
+        do {
+            try FileManager.default.moveItem(at: from, to: to)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Moves a file that is not ours next to itself, as `<name>.corrupt-<stamp>`, where the
+    /// user can still look at it, instead of overwriting it with an empty store.
+    private static func moveAside(_ url: URL) {
+        let parts = Calendar(identifier: .gregorian).dateComponents(
+            [.year, .month, .day, .hour, .minute, .second], from: Date()
+        )
+        let stamp = String(format: "%04d%02d%02d-%02d%02d%02d",
+                           parts.year ?? 0, parts.month ?? 0, parts.day ?? 0,
+                           parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+        let aside = url.deletingLastPathComponent()
+            .appendingPathComponent(url.lastPathComponent + ".corrupt-" + stamp)
+        try? FileManager.default.moveItem(at: url, to: aside)
     }
 
     func allSessions() -> [[String: Any]] {
@@ -440,6 +709,7 @@ final class AgentStore: @unchecked Sendable {
         sessions.append(s)
         messages[s["id"] as! String] = []
         statuses[s["id"] as! String] = "idle"
+        indexDirty = true
         scheduleSave()
         return s
     }
@@ -458,6 +728,7 @@ final class AgentStore: @unchecked Sendable {
         var time = sessions[i]["time"] as? [String: Any] ?? [:]
         time["updated"] = nowMs()
         sessions[i]["time"] = time
+        indexDirty = true
         scheduleSave()
     }
 
@@ -470,6 +741,10 @@ final class AgentStore: @unchecked Sendable {
         diffs[id] = nil
         statuses[id] = nil
         reverted[id] = nil
+        indexDirty = true
+        // Whatever was pending for that session is off: only its file goes.
+        _ = dirtySessions.remove(id)
+        removedSessions.insert(id)
         scheduleSave()
     }
 
@@ -477,8 +752,8 @@ final class AgentStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         loadIfNeeded()
         guard statuses[id] != status else { return }
+        // Statuses are not stored, so there is nothing to save.
         statuses[id] = status
-        scheduleSave()
     }
 
     func status(_ id: String) -> String {
@@ -508,6 +783,7 @@ final class AgentStore: @unchecked Sendable {
         }
         list.append(message)
         messages[sid] = list
+        markDirty(sid)
         scheduleSave()
     }
 
@@ -531,6 +807,7 @@ final class AgentStore: @unchecked Sendable {
             list[i]["parts"] = [part]
         }
         messages[sid] = list
+        markDirty(sid)
         scheduleSave()
     }
 
@@ -542,6 +819,7 @@ final class AgentStore: @unchecked Sendable {
         reverted[sid] = Array(list[idx...])
         list.removeSubrange(idx...)
         messages[sid] = list
+        markDirty(sid)
         scheduleSave()
     }
 
@@ -551,6 +829,7 @@ final class AgentStore: @unchecked Sendable {
         guard let back = reverted[sid] else { return }
         messages[sid] = (messages[sid] ?? []) + back
         reverted[sid] = nil
+        markDirty(sid)
         scheduleSave()
     }
 
@@ -567,6 +846,7 @@ final class AgentStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         loadIfNeeded()
         messages[sid] = list
+        markDirty(sid)
         scheduleSave()
     }
 
@@ -580,6 +860,7 @@ final class AgentStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         loadIfNeeded()
         todos[sid] = list
+        markDirty(sid)
         scheduleSave()
     }
 
@@ -623,6 +904,7 @@ final class AgentStore: @unchecked Sendable {
         list.removeAll { ($0["file"] as? String) == file }
         list.append(Self.diffRecord(file: file, diff: diff, additions: stats.additions, deletions: stats.deletions))
         diffs[sid] = list
+        markDirty(sid)
         scheduleSave()
     }
 }

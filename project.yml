@@ -105,6 +105,8 @@ targets:
       - Tests/Unit
     dependencies:
       - target: OpenCodeMobile
+      # The tests name ShellCore types directly (UnifiedDiff.Stats).
+      - package: ShellCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "app.opencodemob.ios.tests"

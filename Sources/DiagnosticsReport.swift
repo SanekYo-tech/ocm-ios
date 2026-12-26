@@ -517,9 +517,12 @@ final class DiagnosticsModel: ObservableObject {
     nonisolated private static func storage() async throws -> (ok: Bool, detail: String) {
         let workspace = await offPool(5) { directorySize(AgentPaths.workspace, budget: 4) }
         let diagnostics = await offPool(3) { directorySize(CrashReporter.directory, budget: 2) }
-        let sessions = fileSize(AgentPaths.stateDir.appendingPathComponent("sessions.json"))
+        // One file per session since format 2; the folder is what the user can inspect.
+        let sessions = await offPool(3) {
+            directorySize(AgentPaths.stateDir.appendingPathComponent("sessions", isDirectory: true), budget: 2)
+        }
         let ok = workspace != nil && diagnostics != nil
-        let detail = "рабочая папка \(workspace ?? "не измерена") · sessions.json \(sessions.map { bytes($0) } ?? "нет") · " +
+        let detail = "рабочая папка \(workspace ?? "не измерена") · сессии \(sessions ?? "не измерены") · " +
             "диагностика \(diagnostics ?? "не измерена")"
         return (ok, detail)
     }
@@ -544,11 +547,6 @@ final class DiagnosticsModel: ObservableObject {
             }
         }
         return complete ? bytes(total) : bytes(total) + "+ (обход прерван)"
-    }
-
-    nonisolated private static func fileSize(_ url: URL) -> Int64? {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        return (attributes?[.size] as? NSNumber)?.int64Value
     }
 
     // MARK: report
