@@ -30,6 +30,8 @@ final class AgentEngine {
     private var instructionText = ""
     private var disabledTools: Set<String> = []
     private var defaultAgent = "build"
+    /// Model→tool rounds one prompt may take; `max_steps` in config.json overrides it.
+    private var maxSteps = 40
 
     private init() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -99,6 +101,13 @@ final class AgentEngine {
             for (k, v) in tools where (v as? Bool) == false { disabled.insert(normalizePermission(k)) }
         }
         disabledTools = disabled
+
+        // Real tasks (explore, edit, run, fix) routinely need more than a dozen rounds.
+        var steps = 40
+        if let configured = cfg["max_steps"] as? NSNumber {
+            steps = max(1, min(200, configured.intValue))
+        }
+        maxSteps = steps
 
         var chunks: [String] = []
         if let list = cfg["instructions"] as? [String] {
@@ -612,7 +621,9 @@ final class AgentEngine {
                   let text = String(data: data, encoding: .utf8) else { continue }
             for (i, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 if regex.firstMatch(in: String(line), range: NSRange(location: 0, length: line.utf16.count)) != nil {
-                    hits.append(["path": AgentPaths.relative(file), "line_number": i + 1, "lines": String(line)])
+                    // A minified source line can be a whole file: the model gets its start only.
+                    let shown = line.count > 400 ? "\(line.prefix(400))…[строка обрезана: \(line.count) символов]" : String(line)
+                    hits.append(["path": AgentPaths.relative(file), "line_number": i + 1, "lines": shown])
                     if hits.count >= 100 { break }
                 }
             }
@@ -721,7 +732,7 @@ final class AgentEngine {
         let prompts = agentPrompts
         let instructions = instructionText
         let plan = agent == "plan"
-        let stepLimit = 12
+        let stepLimit = maxSteps
         var iterations = 0
         var totalInput = 0
         var totalOutput = 0
@@ -947,8 +958,9 @@ final class AgentEngine {
         \(mode)
 
         У тебя есть настоящий Unix-shell (ios_system) и файловые инструменты.
-        Доступны команды: ls, cat, head, tail, grep, egrep, sed, awk, sort, uniq, wc, cut, tr, diff, find, xargs, cp, mv, rm, mkdir, rmdir, touch, chmod, stat, du, df, tar, gzip, gunzip, date, echo, env, pwd, tee, uname, whoami.
-        Git работает через встроенный libgit2: git init, status, add, reset, commit -m, log, diff, branch, checkout, rev-parse, remote, config, clone. Для pull/push используй веб-поиск/ручное управление, они не поддерживаются.
+        Доступны команды: ls, cat, head, tail, grep, egrep, sed, awk, sort, uniq, wc, cut, tr, diff, find, xargs, cp, mv, rm, mkdir, rmdir, touch, chmod, stat, du, df, cksum, md5, ln, readlink, tar, gzip, gunzip, date, echo, env, pwd, sleep, which, tee, uname, whoami.
+        Это BSD-окружение, а не GNU: у sed -i нужен аргумент суффикса (sed -i '' file), некоторых GNU-флагов нет. Конвейеры и перенаправления работают.
+        Git работает через встроенный libgit2: init, status, add, reset, commit -m (и -am, --amend), log, diff, branch, checkout, switch, rev-parse, remote, config, clone. fetch/pull/push не поддерживаются; неподдерживаемые флаги возвращают ошибку.
         Python 3.13 доступен как beta: python3 script.py и python3 -c "код". Нет pip и компиляторов; ssl/sqlite3 включены.
         Недоступны: node, npm, компиляторы, установка пакетов. Не пытайся их запускать.
         Для правок используй инструменты edit/write; для осмотра — read/list/grep/bash.
@@ -1021,7 +1033,8 @@ final class AgentEngine {
                     guard let cid = p["callID"] as? String else { continue }
                     let state = p["state"] as? [String: Any] ?? [:]
                     let output = state["output"] as? String ?? state["error"] as? String ?? ""
-                    let content = String(output.prefix(20_000))
+                    // Producers cap themselves with a specific note; this is the last line of defence.
+                    let content = ToolOutput.capped(output, hint: "уточните запрос")
                     turn.toolIndexes.append(turn.messages.count)
                     turn.messages.append(["role": "tool", "tool_call_id": cid, "content": content])
                     cost += Self.tokens(content)
@@ -1061,11 +1074,11 @@ final class AgentEngine {
                 let mime = p["mime"] as? String ?? ""
                 if mime.hasPrefix("text/"), let url = p["url"] as? String, let data = decodeDataURL(url),
                    let text = String(data: data, encoding: .utf8) {
-                    chunks.append("\n\n--- \(name) ---\n\(String(text.prefix(20_000)))")
+                    chunks.append("\n\n--- \(name) ---\n\(ToolOutput.capped(text, hint: "приложите меньший файл"))")
                 } else if let source = p["source"] as? [String: Any],
                           let path = (source["path"] as? String) ?? ((source["text"] as? [String: Any])?["value"] as? String),
                           let file = AgentPaths.resolve(path), let text = try? String(contentsOf: file, encoding: .utf8) {
-                    chunks.append("\n\n--- \(AgentPaths.relative(file)) ---\n\(String(text.prefix(20_000)))")
+                    chunks.append("\n\n--- \(AgentPaths.relative(file)) ---\n\(ToolOutput.capped(text, hint: "файл слишком велик, прочитайте его инструментом read"))")
                 } else {
                     chunks.append("[прикреплён файл: \(name)]")
                 }
@@ -1088,6 +1101,22 @@ final class AgentEngine {
         var output: String
         var metadata: [String: Any]?
         var error: String?
+    }
+
+    /// One bound for everything a tool hands back to the model. The UI may keep more; what the
+    /// model sees never exceeds it, and never loses text without a note saying so.
+    private enum ToolOutput {
+        static let maxChars = 24_000
+        /// A result that a producer already capped ends with its own short note just above the bound.
+        private static let noteAllowance = 200
+
+        /// Trims `text` to `maxChars` and appends `hint` on how to get the rest. Text that a
+        /// producer already capped is returned unchanged, so its more specific note survives.
+        static func capped(_ text: String, hint: String) -> String {
+            guard text.count > maxChars + noteAllowance else { return text }
+            let shown = String(text.prefix(maxChars))
+            return shown + "\n…[вывод обрезан: показаны первые \(maxChars) символов из \(text.count); \(hint)]"
+        }
     }
 
     private func toolSchemas(readOnly: Bool, disabled: Set<String>) -> [[String: Any]] {
@@ -1157,9 +1186,8 @@ final class AgentEngine {
             // The typed result selects the async overload; the synchronous one would block this thread.
             let result: ShellResult = await shell.run(cmd, cwd: workdir, timeout: seconds)
             let (code, output) = (result.code, result.output)
-            // What is stored in the session stays bounded even for a chatty command.
-            let limit = 32_000
-            var text = output.count > limit ? String(output.prefix(limit)) + "\n…[вывод обрезан: показаны первые \(limit) символов]" : output
+            // What the model and the session see stays bounded even for a chatty command.
+            var text = ToolOutput.capped(output, hint: "уточните команду или уменьшите вывод")
             if code != 0 {
                 text = "[exit code: \(code)]" + (text.isEmpty ? "" : "\n" + text)
             }
@@ -1191,7 +1219,9 @@ final class AgentEngine {
                 // A broken regex is the model's mistake: tell it, instead of "no matches".
                 return ToolOutcome(output: "", metadata: nil, error: "Некорректный regex: \(error.localizedDescription)")
             }
-            var text = hits.prefix(100).map { "\($0["path"] as? String ?? ""):\($0["line_number"] as? Int ?? 0): \($0["lines"] as? String ?? "")" }.joined(separator: "\n")
+            var text = ToolOutput.capped(
+                hits.prefix(100).map { "\($0["path"] as? String ?? ""):\($0["line_number"] as? Int ?? 0): \($0["lines"] as? String ?? "")" }.joined(separator: "\n"),
+                hint: "уточните шаблон или папку")
             if hits.count >= 100 {
                 text += "\n[показаны первые 100 совпадений — уточните шаблон или папку]"
             }
@@ -1291,8 +1321,10 @@ final class AgentEngine {
         if size > data.count {
             notes.append("файл обрезан: показаны первые \(data.count) байт из \(size)")
         }
-        if !notes.isEmpty { out += "\n[\(notes.joined(separator: "; "))]" }
-        return ToolOutcome(output: out, metadata: ["lines": slice.count, "total": lines.count], error: nil)
+        // The model gets a bounded part of the listing, then the notes that say how to continue.
+        var result = ToolOutput.capped(out, hint: "задайте offset и limit, чтобы прочитать остальное")
+        if !notes.isEmpty { result += "\n[\(notes.joined(separator: "; "))]" }
+        return ToolOutcome(output: result, metadata: ["lines": slice.count, "total": lines.count], error: nil)
     }
 
     private func writeTool(_ input: [String: Any], sessionID: String) -> ToolOutcome {
@@ -1580,12 +1612,15 @@ final class AgentEngine {
             let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
             let isHTML = contentType.lowercased().contains("html")
             if (input["format"] as? String) == "html" {
-                return ToolOutcome(output: String(decoding: data.prefix(200_000), as: UTF8.self), metadata: ["bytes": data.count], error: nil)
+                return ToolOutcome(output: ToolOutput.capped(String(decoding: data.prefix(200_000), as: UTF8.self),
+                                                             hint: "запросите текстовый формат"),
+                                   metadata: ["bytes": data.count], error: nil)
             }
             let charset = Self.charset(fromContentType: contentType) ?? Self.charset(fromMeta: data) ?? "utf-8"
             var text = Self.decode(data, charset: charset)
             if isHTML { text = Self.stripHTML(text) }
-            return ToolOutcome(output: String(text.prefix(60_000)), metadata: ["bytes": data.count], error: nil)
+            return ToolOutcome(output: ToolOutput.capped(text, hint: "страница слишком велика, запросите её часть"),
+                               metadata: ["bytes": data.count], error: nil)
         } catch {
             return ToolOutcome(output: "", metadata: nil, error: shortError(error))
         }

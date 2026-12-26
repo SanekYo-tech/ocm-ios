@@ -53,6 +53,18 @@ public protocol ShellFileSystem: Sendable {
     func attributes(_ url: URL) throws -> FileAttributes
     /// Entries of a directory, `.` and `..` excluded. Throws when it cannot be read.
     func children(_ url: URL) throws -> [URL]
+    /// Text of a file, or `nil` when it is missing, is a directory or is not UTF-8.
+    /// At most `limit` bytes are read, so a huge file is never loaded whole.
+    func readText(_ url: URL, limit: Int) -> String?
+}
+
+public extension ShellFileSystem {
+    func readText(_ url: URL, limit: Int = 1_048_576) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let data = (try? handle.read(upToCount: limit)) ?? Data()
+        return String(data: data, encoding: .utf8)
+    }
 }
 
 /// The real file system, through `FileManager`.

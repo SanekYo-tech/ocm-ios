@@ -65,6 +65,7 @@ public enum Builtins {
         Builtin(name: "echo", handler: Builtins.runEcho),
         Builtin(name: "uname", handler: Builtins.runUname),
         Builtin(name: "id", handler: Builtins.runId),
+        Builtin(name: "cut", handler: Builtins.runCut),
         Builtin(name: "true", handler: Builtins.runTrue),
         Builtin(name: "false", handler: Builtins.runFalse),
         Builtin(name: "exit", handler: Builtins.runExit),

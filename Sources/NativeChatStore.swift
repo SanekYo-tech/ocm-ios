@@ -315,6 +315,19 @@ final class NativeChatStore: ObservableObject {
 
     // MARK: - prompt
 
+    /// The engine adds this note when a run stops at the step limit.
+    static let stepLimitNote = "Достигнут лимит шагов"
+
+    /// The last answer stopped at the step limit and nothing is running: one tap continues it.
+    var canContinue: Bool {
+        guard !busy, let last = messages.last, last.role == "assistant" else { return false }
+        return last.parts.contains { $0.kind == .text && $0.text.contains(Self.stepLimitNote) }
+    }
+
+    func continueTask() {
+        send("продолжай")
+    }
+
     func send(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }

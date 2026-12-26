@@ -218,6 +218,21 @@ struct NativeChatView: View {
 
     private var composer: some View {
         VStack(spacing: 0) {
+            if store.canContinue {
+                Button {
+                    store.continueTask()
+                } label: {
+                    Label("Продолжить", systemImage: "arrow.clockwise")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(OCTheme.accent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(OCTheme.accent.opacity(0.18), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 8)
+                .accessibilityHint("Отправляет «продолжай»: агент продолжит с того места, где остановился")
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 Menu {
                     ForEach(store.agentMenu) { agent in

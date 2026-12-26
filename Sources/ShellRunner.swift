@@ -302,6 +302,13 @@ final class ShellRunner: @unchecked Sendable {
         if !plumbing, ShellRunner.environmentBuiltins.contains(name) {
             return runEnvironmentBuiltin(command, context: &context, output: output)
         }
+        // `sleep` and `which` need the job and the command list, so they live here, not in ShellCore.
+        if !plumbing, name == "sleep" {
+            return runSleep(command, context: context, job: job, output: output)
+        }
+        if !plumbing, name == "which" {
+            return runWhich(command, context: context, output: output)
+        }
         if Builtins.canHandle(command) {
             return try runBuiltin(command, context: &context, output: output)
         }
@@ -505,6 +512,61 @@ final class ShellRunner: @unchecked Sendable {
 
     private static func isDigit(_ scalar: Unicode.Scalar) -> Bool {
         (0x30...0x39).contains(scalar.value)
+    }
+
+    // MARK: sleep / which
+
+    /// Commands implemented here rather than in ShellCore, because they need the job or the
+    /// device's command list.
+    private static let appBuiltins: Set<String> = ["ls", "sleep", "which"]
+
+    /// `sleep N`: waits in short slices, so Stop and the job deadline interrupt it at once.
+    private func runSleep(_ command: ShellCommand, context: ShellContext, job: ShellJob,
+                          output: JobOutput) -> Int32 {
+        let arguments = context.arguments(command.textWithoutAssignments).dropFirst()
+        guard let first = arguments.first, let seconds = Double(first), seconds.isFinite, seconds >= 0 else {
+            output.print("usage: sleep number_of_seconds\n")
+            return ExitStatus.usage
+        }
+        guard arguments.count == 1 else {
+            output.print("sleep: too many arguments\n")
+            return ExitStatus.usage
+        }
+        let end = Date(timeIntervalSinceNow: min(seconds, 86_400))
+        while true {
+            if job.state.isCancelled { return ExitStatus.killed }
+            let remaining = end.timeIntervalSinceNow
+            if remaining <= 0 { break }
+            if job.state.isTimedOut { return ExitStatus.timeout }
+            Thread.sleep(forTimeInterval: min(0.25, remaining))
+        }
+        return ExitStatus.ok
+    }
+
+    /// `which name…`: prints every name this shell can run; exit 1 when some of them cannot.
+    private func runWhich(_ command: ShellCommand, context: ShellContext, output: JobOutput) -> Int32 {
+        let names = context.arguments(command.textWithoutAssignments).dropFirst()
+        guard !names.isEmpty else {
+            output.print("usage: which name...\n")
+            return ExitStatus.usage
+        }
+        var missing = 0
+        for name in names {
+            if ShellRunner.canRun(name) {
+                output.print(name + "\n")
+            } else {
+                missing += 1
+            }
+        }
+        return missing == 0 ? ExitStatus.ok : ExitStatus.general
+    }
+
+    private static func canRun(_ name: String) -> Bool {
+        if name.isEmpty { return false }
+        if Builtins.lookup(name: name) != nil { return true }
+        if appBuiltins.contains(name) || environmentBuiltins.contains(name) { return true }
+        if OCMGitIsCommand(name) || OCMPythonIsCommand(name) { return true }
+        return OCMShellHasCommand(name) == .available
     }
 
     // MARK: shims

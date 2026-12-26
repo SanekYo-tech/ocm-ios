@@ -42,6 +42,7 @@ IPA **без подписи**. Подпиши своим Apple ID через **S
 Файл лежит в `OpenCode/config.json` и виден в приложении «Файлы».
 
 - `model`, `small_model`, `default_agent`;
+- `max_steps` — сколько шагов «модель → инструмент» агент может сделать за один запрос (по умолчанию 40). Когда лимит достигнут, в чате появляется кнопка «Продолжить»;
 - `agents` / `agent` — свои агенты, `system`/`prompt`, `model`, `mode`;
 - `permissions` / `permission` — запрет `bash`, `edit`, `read`, `webfetch`;
 - `instructions` + `AGENTS.md` — правила проекта;
