@@ -623,8 +623,11 @@ final class ShellRunner: @unchecked Sendable {
             if endsWithNewline, let last = lines.last, last.isEmpty { lines.removeLast() }
             if lines.count > follow.lines { lines.removeFirst(lines.count - follow.lines) }
             if !lines.isEmpty {
-                var shown = lines.joined(separator: [0x0A])
-                if endsWithNewline { shown.append(0x0A) }
+                var shown: [UInt8] = []
+                for (position, line) in lines.enumerated() {
+                    shown.append(contentsOf: line)
+                    if endsWithNewline || position < lines.count - 1 { shown.append(0x0A) }
+                }
                 output.print(OutputPolicy.decode(shown))
             }
             offset = off_t(data.count)

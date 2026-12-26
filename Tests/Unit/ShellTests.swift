@@ -149,10 +149,10 @@ final class ShellTests: XCTestCase {
         let cwd = sandbox.path
         _ = Task.detached {
             try? await Task.sleep(for: .milliseconds(600))
-            if let handle = FileManager.default.fileHandle(forWritingAtPath: cwd + "/log.txt") {
+            if let handle = try? FileManager.default.fileHandle(forWritingAtPath: cwd + "/log.txt") {
                 defer { try? handle.close() }
                 _ = handle.seekToEndOfFile()
-                handle.write(Data("three\n".utf8))
+                try? handle.write(Data("three\n".utf8))
             }
         }
         let result = try await runShell("tail -n 1 -f log.txt", cwd: cwd, timeout: 2, bound: 10)
