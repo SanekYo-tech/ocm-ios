@@ -656,41 +656,57 @@ final class ZenClient {
         DispatchQueue.main.async { [weak self] in self?.onAuthEvent?(payload) }
     }
 
-    /// A user-triggered minimal request that tries both Console gateways.
+    /// A user-triggered minimal request that tries both Console gateways. A free model is
+    /// asked over the transport the chat uses for it: the free gateway judges the TLS
+    /// handshake and turns URLSession away, so probing it through URLSession proves nothing
+    /// about the chat.
     func probeFreeAccess() async -> String {
         let model = defaultModel().isEmpty ? "big-pickle" : defaultModel()
-        let token = (self.model(model)?.free ?? false) ? "public" : await currentToken()
+        let free = self.model(model)?.free ?? false
+        let token = free ? "public" : await currentToken()
         var reports: [String] = []
         for base in baseCandidates {
-            guard let url = URL(string: base + "/chat/completions") else {
-                reports.append("Некорректный URL")
-                continue
-            }
+            let go = base.contains("/go/")
+            let label = go ? "OpenCode Go" : "Pay-as-you-go"
             let body: [String: Any] = [
                 "model": model,
                 "messages": [["role": "user", "content": "ping"]],
                 "max_tokens": 1,
                 "stream": false
             ]
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.timeoutInterval = 30
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            applyAuth(&req, token: token)
-            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
             let sid = newSessionID()
-            req.setValue(sid, forHTTPHeaderField: "x-opencode-session-id")
-            req.setValue(sid, forHTTPHeaderField: "x-opencode-session")
-            req.setValue("cli", forHTTPHeaderField: "x-opencode-client")
-            req.setValue("global", forHTTPHeaderField: "x-opencode-project")
-            req.setValue(newID("msg_"), forHTTPHeaderField: "x-opencode-request")
-            req.httpBody = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
-            let label = base.contains("/go/") ? "OpenCode Go" : "Pay-as-you-go"
             do {
-                let (data, response) = try await URLSession.shared.data(for: req)
-                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let status: Int
+                let text: String
+                if free {
+                    let path = go ? "/inference/go/openai/v1/chat/completions" : "/inference/openai/v1/chat/completions"
+                    let response = try await BoringTransport.post(host: "opencode.ai", path: path, headers: freeHeaders(sid: sid), body: data)
+                    status = response.status
+                    text = String(decoding: response.body, as: UTF8.self)
+                } else {
+                    guard let url = URL(string: base + "/chat/completions") else {
+                        reports.append("\(label): Некорректный URL")
+                        continue
+                    }
+                    var req = URLRequest(url: url)
+                    req.httpMethod = "POST"
+                    req.timeoutInterval = 30
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    applyAuth(&req, token: token)
+                    req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+                    req.setValue(sid, forHTTPHeaderField: "x-opencode-session-id")
+                    req.setValue(sid, forHTTPHeaderField: "x-opencode-session")
+                    req.setValue("cli", forHTTPHeaderField: "x-opencode-client")
+                    req.setValue("global", forHTTPHeaderField: "x-opencode-project")
+                    req.setValue(newID("msg_"), forHTTPHeaderField: "x-opencode-request")
+                    req.httpBody = data
+                    let (payload, response) = try await URLSession.shared.data(for: req)
+                    status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    text = String(decoding: payload, as: UTF8.self)
+                }
                 record(status: status, model: model, note: "probe")
-                let text = String(decoding: data, as: UTF8.self)
+                AppLog.zen.info("probe \(label), model \(model): HTTP \(status)")
                 reports.append("\(label): HTTP \(status)\n\(String(text.prefix(900)))")
                 if (200..<300).contains(status) {
                     config.zenBase = base
@@ -698,10 +714,26 @@ final class ZenClient {
                 }
             } catch {
                 record(status: 0, model: model, note: "probe error")
+                AppLog.zen.error("probe \(label), model \(model): \(shortError(error))")
                 reports.append("\(label): \(shortError(error))")
             }
         }
         return reports.joined(separator: "\n\n")
+    }
+
+    /// What the free gateways see of an official client, on top of the TLS handshake.
+    private func freeHeaders(sid: String, bearer: String = "public") -> [String: String] {
+        [
+            "Authorization": "Bearer \(bearer)",
+            "Content-Type": "application/json",
+            "User-Agent": userAgent,
+            "x-opencode-client": "cli",
+            "x-opencode-project": "global",
+            "x-opencode-request": newID("msg_"),
+            "x-opencode-session": sid,
+            "x-opencode-session-id": sid,
+            "Accept": "*/*"
+        ]
     }
 
     // MARK: - retries
@@ -760,17 +792,11 @@ final class ZenClient {
         var attempt = 0
         while true {
             attempt += 1
-            let headers: [String: String] = [
-                "Authorization": "Bearer \(bearer)",
-                "Content-Type": "application/json",
-                "User-Agent": userAgent,
-                "x-opencode-client": "cli",
-                "x-opencode-project": "global",
-                "x-opencode-request": newID("msg_"),
-                "x-opencode-session": sid,
-                "x-opencode-session-id": sid,
-                "Accept": "*/*"
-            ]
+            // Every request and every answer are written to the log: when a free model falls
+            // silent, the diagnostics report then says what the gateway answered.
+            let whose = bearer == "public" ? "public" : "personal"
+            AppLog.zen.info("free request \(model): \(data.count) bytes, tools \(tools.count), bearer \(whose), attempt \(attempt)")
+            let headers = freeHeaders(sid: sid, bearer: bearer)
             // Token-by-token: the transport hands over body bytes while the response
             // is still arriving. `parser` is only touched here and in that callback,
             // which finishes before `post` returns.
@@ -783,6 +809,7 @@ final class ZenClient {
                                                           body: data) { chunk in parser.feed(chunk) }
             } catch {
                 record(status: 0, model: model, note: "boring-free")
+                AppLog.zen.error("free request \(model) failed: \(error.localizedDescription)")
                 if Task.isCancelled || BoringTransport.isCancellation(error) {
                     throw ZenError(status: 0, message: "Запрос отменён", cancelled: true)
                 }
@@ -790,9 +817,13 @@ final class ZenClient {
             }
             record(status: response.status, model: model, note: "boring-free")
             if (200..<300).contains(response.status) {
+                AppLog.zen.info("free request \(model): HTTP \(response.status), \(response.body.count) body bytes")
                 return try parser.finish()
             }
             let failure = parseError(response.body, status: response.status)
+            let answer = String(decoding: response.body.prefix(600), as: UTF8.self)
+                .split(separator: "\n").first.map(String.init) ?? ""
+            AppLog.zen.error("free request \(model): HTTP \(response.status), bearer \(whose) — \(answer)")
             // The user's token was not accepted for a free model: fall back once to the public bearer.
             if [401, 403].contains(response.status), bearer != "public" {
                 bearer = "public"
@@ -824,14 +855,17 @@ final class ZenClient {
         let candidates = baseCandidates
         var primary: ZenError?
         for (index, base) in candidates.enumerated() {
+            let gateway = base.contains("/go/") ? "OpenCode Go" : "Pay-as-you-go"
             do {
                 let result = try await streamOnce(base: base, token: token, model: effectiveModel,
                                                   sessionID: sessionID, messages: messages,
                                                   tools: tools, onDelta: onDelta)
                 if config.zenBase != base { config.zenBase = base }
+                AppLog.zen.info("request \(effectiveModel) via \(gateway): answered")
                 return result
             } catch let error as ZenError {
                 if index == 0 { primary = error }
+                AppLog.zen.error("request \(effectiveModel) via \(gateway): HTTP \(error.status) — \(error.message)")
                 // A Go key at the pay-as-you-go URL and vice versa gives a
                 // misleading quota/auth response. Try the other gateway once.
                 if index + 1 < candidates.count, [401, 402, 403, 429].contains(error.status) {
@@ -839,6 +873,7 @@ final class ZenClient {
                 }
                 throw primary ?? error
             } catch {
+                AppLog.zen.error("request \(effectiveModel) via \(gateway): \(shortError(error))")
                 if let primary { throw primary }
                 throw error
             }

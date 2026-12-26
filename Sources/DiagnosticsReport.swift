@@ -451,11 +451,22 @@ final class DiagnosticsModel: ObservableObject {
 
     nonisolated private static func transport() async throws -> (ok: Bool, detail: String) {
         let text = await ZenClient.shared.probeFreeAccess()
-        // One status line per Console gateway; the response bodies below them stay out of the report.
-        let statuses = text.split(separator: "\n")
-            .filter { $0.hasPrefix("Pay-as-you-go:") || $0.hasPrefix("OpenCode Go:") }
-            .map { String($0.prefix(160)) }
-        let ok = text.contains(": HTTP 2")
+        // One line per Console gateway, with the gateway's own first line of explanation
+        // when it did not accept the request: that sentence is what tells a spent quota from
+        // a refused client. Anything else in the bodies stays out of the report.
+        var statuses: [String] = []
+        for block in text.components(separatedBy: "\n\n") {
+            let lines = block.split(separator: "\n", omittingEmptySubsequences: false)
+            guard let head = lines.first, head.hasPrefix("Pay-as-you-go:") || head.hasPrefix("OpenCode Go:") else { continue }
+            let status = String(head.prefix(160))
+            if status.contains(": HTTP 2") {
+                statuses.append(status)
+                continue
+            }
+            let answer = lines.dropFirst().joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            statuses.append(answer.isEmpty ? status : "\(status) · \(answer.prefix(300))")
+        }
+        let ok = statuses.contains { $0.contains(": HTTP 2") }
         let detail = statuses.isEmpty ? firstLine(text) : statuses.joined(separator: " | ")
         return (ok, ok ? detail : detail + " (квота может быть исчерпана, это не ошибка приложения)")
     }
