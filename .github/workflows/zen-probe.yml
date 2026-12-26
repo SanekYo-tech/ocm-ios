@@ -53,9 +53,10 @@ jobs:
       - name: Download the official client
         run: |
           set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/opencode.zip" \
-            "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.zip"
-          unzip -q "$RUNNER_TEMP/opencode.zip" -d "$RUNNER_TEMP/opencode-bin"
+          curl -fsSL -o "$RUNNER_TEMP/opencode.tar.gz" \
+            "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/opencode-bin"
+          tar -xzf "$RUNNER_TEMP/opencode.tar.gz" -C "$RUNNER_TEMP/opencode-bin"
           chmod +x "$RUNNER_TEMP/opencode-bin/opencode"
           "$RUNNER_TEMP/opencode-bin/opencode" --version
 
