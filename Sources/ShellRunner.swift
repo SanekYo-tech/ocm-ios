@@ -309,6 +309,17 @@ final class ShellRunner: @unchecked Sendable {
         if !plumbing, name == "which" {
             return runWhich(command, context: context, output: output)
         }
+        // `sh`, `bash`, `dash` and `zsh` run their script on this shell. ios_system would hand
+        // it to `dash`, which is not embedded; here the commands are the same ones either way.
+        if ShellRunner.shellNames.contains(name) {
+            guard !plumbing else {
+                output.print("shell: \(name): pipes and redirects are not supported around a shell script\n")
+                return ExitStatus.usage
+            }
+            return ShellRunner.withAssignments(command, context: &context) { context in
+                runShellScript(command, name: name, context: &context, job: job, output: output)
+            }
+        }
         if Builtins.canHandle(command) {
             return try runBuiltin(command, context: &context, output: output)
         }
@@ -520,6 +531,9 @@ final class ShellRunner: @unchecked Sendable {
     /// device's command list.
     private static let appBuiltins: Set<String> = ["ls", "sleep", "which"]
 
+    /// The shells whose scripts run on this shell (see `runShellScript`).
+    private static let shellNames: Set<String> = ["sh", "bash", "dash", "zsh"]
+
     /// `sleep N`: waits in short slices, so Stop and the job deadline interrupt it at once.
     private func runSleep(_ command: ShellCommand, context: ShellContext, job: ShellJob,
                           output: JobOutput) -> Int32 {
@@ -561,10 +575,64 @@ final class ShellRunner: @unchecked Sendable {
         return missing == 0 ? ExitStatus.ok : ExitStatus.general
     }
 
+    // MARK: shell scripts
+
+    /// `sh`, `bash`, `dash` and `zsh`: the script named on the command line, run on this shell.
+    private func runShellScript(_ command: ShellCommand, name: String, context: inout ShellContext,
+                                job: ShellJob, output: JobOutput) -> Int32 {
+        let argv = context.arguments(command.textWithoutAssignments, expandTilde: true)
+        let shell = argv.first ?? name
+        switch ShellScript.parse(argv) {
+        case .inline(let script):
+            return runScript(script, context: &context, job: job, output: output)
+        case .file(let path):
+            // Relative to the job's directory; the sandbox gate is the same as for every path.
+            let spelled = path.hasPrefix("/") ? path : context.cwd.path + "/" + path
+            guard let url = AgentPaths.resolve(spelled),
+                  let script = try? String(contentsOf: url, encoding: .utf8) else {
+                output.print("\(shell): \(path): No such file or cannot be read\n")
+                return ExitStatus.notFound
+            }
+            return runScript(script, context: &context, job: job, output: output)
+        case .interactive:
+            output.print("shell: \(shell): an interactive shell is not supported; give it a script file or -c \"…\"\n")
+            return ExitStatus.usage
+        case .missingScript:
+            output.print("shell: \(shell): -c needs a script\n")
+            return ExitStatus.usage
+        }
+    }
+
+    /// Runs `script` on a copy of `context`, as a subshell: the directory and the variables it
+    /// changes stay inside. Its exit status becomes the caller's `$?`.
+    private func runScript(_ script: String, context: inout ShellContext, job: ShellJob,
+                           output: JobOutput) -> Int32 {
+        var subshell = context
+        var status = ExitStatus.ok
+        do {
+            let tokens = try ScriptTokenizer.tokenize(script)
+            status = try ExecutionPlan.run(tokens, state: job.state) { command in
+                try self.execute(command, context: &subshell, job: job, output: output)
+            }
+        } catch let error as ShellSyntaxError {
+            output.print("shell: \(error.message)\n")
+            status = ExitStatus.usage
+        } catch let exit as ShellExit {
+            status = exit.status
+        } catch {
+            output.print("shell: \(error.localizedDescription)\n")
+            status = ExitStatus.general
+        }
+        context.environment.lastStatus = status
+        return status
+    }
+
     private static func canRun(_ name: String) -> Bool {
         if name.isEmpty { return false }
         if Builtins.lookup(name: name) != nil { return true }
-        if appBuiltins.contains(name) || environmentBuiltins.contains(name) { return true }
+        if appBuiltins.contains(name) || environmentBuiltins.contains(name) || shellNames.contains(name) {
+            return true
+        }
         if OCMGitIsCommand(name) || OCMPythonIsCommand(name) { return true }
         return OCMShellHasCommand(name) == .available
     }

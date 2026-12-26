@@ -267,6 +267,58 @@ final class ShellTests: XCTestCase {
         XCTAssertTrue(python.output.contains("not supported for python"), python.output)
     }
 
+    // MARK: shell scripts
+
+    /// `sh -c "…"`: the script runs on this shell; ios_system's `dash` is not embedded.
+    func testShellRunsAnInlineScript() async throws {
+        let result = try await runShell("sh -c \"echo hi && echo there\"", cwd: sandbox.path)
+        XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
+        XCTAssertEqual(result.output, "hi\nthere\n")
+    }
+
+    func testShellScriptIsASubshell() async throws {
+        _ = try sandbox.directory(named: "sub")
+        // The directory the script enters stays behind with it...
+        let result = try await runShell("bash -c 'cd sub'; pwd", cwd: sandbox.path)
+        XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
+        XCTAssertTrue(result.output.contains(sandbox.path), result.output)
+        XCTAssertFalse(result.output.contains("sub"), result.output)
+        // ...while its exit status is the `$?` of what comes after.
+        let status = try await runShell("sh -c 'exit 3'; echo $?", cwd: sandbox.path)
+        XCTAssertEqual(status.output, "3\n", status.output)
+    }
+
+    func testShellRunsAScriptFile() async throws {
+        try sandbox.write("echo from-file\n", named: "s.sh")
+        let result = try await runShell("sh s.sh", cwd: sandbox.path)
+        XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
+        XCTAssertEqual(result.output, "from-file\n")
+
+        // Relative to the job's directory.
+        _ = try sandbox.directory(named: "scripts")
+        try sandbox.write("echo nested\n", named: "scripts/n.sh")
+        let nested = try await runShell("bash scripts/n.sh", cwd: sandbox.path)
+        XCTAssertEqual(nested.code, ShellExitCode.ok, nested.output)
+        XCTAssertEqual(nested.output, "nested\n", nested.output)
+
+        let missing = try await runShell("bash nope.sh", cwd: sandbox.path)
+        XCTAssertEqual(missing.code, ShellExitCode.notFound, missing.output)
+        XCTAssertTrue(missing.output.contains("No such file"), missing.output)
+    }
+
+    func testShellRefusesWhatItCannotRun() async throws {
+        let interactive = try await runShell("sh", cwd: sandbox.path)
+        XCTAssertEqual(interactive.code, ShellExitCode.usage, interactive.output)
+        XCTAssertTrue(interactive.output.contains("interactive shell is not supported"), interactive.output)
+
+        let empty = try await runShell("bash -c", cwd: sandbox.path)
+        XCTAssertEqual(empty.code, ShellExitCode.usage, empty.output)
+
+        let piped = try await runShell("echo hi | sh", cwd: sandbox.path)
+        XCTAssertEqual(piped.code, ShellExitCode.usage, piped.output)
+        XCTAssertTrue(piped.output.contains("not supported around a shell script"), piped.output)
+    }
+
     func testCommandsTheTestsRelyOnAreAvailable() async throws {
         let available = try await withinSync(60, "command list") {
             prepareShell()

@@ -146,6 +146,7 @@ enum ShellExitCode {
     static let ok: Int32 = 0
     static let general: Int32 = 1
     static let usage: Int32 = 2
+    static let notFound: Int32 = 127
     static let timeout: Int32 = 124
     static let killed: Int32 = 130
 }
