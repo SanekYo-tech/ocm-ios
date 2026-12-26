@@ -29,8 +29,8 @@ final class SessionStoreTests: XCTestCase {
 
     /// The `sessions` folder of a state directory, the one of this test by default.
     private func folder(_ state: URL? = nil) -> URL {
-        let root = state ?? directory
-        return root.appendingPathComponent("sessions", isDirectory: true)
+        if let state { return state.appendingPathComponent("sessions", isDirectory: true) }
+        return directory.appendingPathComponent("sessions", isDirectory: true)
     }
 
     private func file(_ id: String, in state: URL? = nil) -> URL {
@@ -373,7 +373,7 @@ final class SessionStoreTests: XCTestCase {
             try Data(text.utf8).write(to: state.appendingPathComponent("sessions.json"))
 
             let store = AgentStore(directory: state)
-            XCTAssertTrue(store.allSessions().isEmpty(), text)
+            XCTAssertTrue(store.allSessions().isEmpty, text)
             XCTAssertEqual(try names(in: state, startingWith: "sessions.json.corrupt-").count, 1, text)
             XCTAssertFalse(exists(state.appendingPathComponent("sessions.json")), text)
             XCTAssertFalse(exists(state.appendingPathComponent("sessions.json.migrated-v1")), text)
