@@ -149,7 +149,7 @@ final class ShellTests: XCTestCase {
         let cwd = sandbox.path
         _ = Task.detached {
             try? await Task.sleep(for: .milliseconds(600))
-            if let handle = try? FileManager.default.fileHandle(forWritingAtPath: cwd + "/log.txt") {
+            if let handle = FileHandle(forWritingAtPath: cwd + "/log.txt") {
                 defer { try? handle.close() }
                 _ = handle.seekToEndOfFile()
                 try? handle.write(Data("three\n".utf8))
