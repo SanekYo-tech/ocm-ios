@@ -163,6 +163,12 @@ struct NativeChatView: View {
             .task { await store.bootstrap() }
         }
         .tint(OCTheme.accent)
+        .onChange(of: store.draft) { _, value in
+            // A link or a handed-over file put text into the composer of a new session.
+            guard !value.isEmpty else { return }
+            text = value
+            store.draft = ""
+        }
     }
 
     private var emptyState: some View {

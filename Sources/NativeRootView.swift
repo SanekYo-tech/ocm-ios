@@ -22,34 +22,46 @@ private final class BackgroundSaveTask {
 }
 
 struct RootView: View {
+    /// Where a link or a handed-over file leads: always the chat.
+    private enum RootTab: Hashable { case chat, files, terminal, settings }
+
     @StateObject private var chat = NativeChatStore()
     /// The only account model: `ZenClient.onAuthEvent` has a single slot, so a second
     /// instance (a sheet) would steal the callback and leave Settings with a dead one.
     @StateObject private var account = NativeAccountModel()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var tab: RootTab = .chat
 
     var body: some View {
         ZStack {
             OCTheme.bg.ignoresSafeArea()
 
-            TabView {
+            TabView(selection: $tab) {
                 NativeChatView()
                     .environmentObject(chat)
                     .environmentObject(account)
                     .tabItem { Label("Чат", systemImage: "bubble.left.and.bubble.right") }
+                    .tag(RootTab.chat)
 
                 NativeFilesView()
                     .tabItem { Label("Файлы", systemImage: "folder") }
+                    .tag(RootTab.files)
 
                 NativeTerminalView()
                     .tabItem { Label("Терминал", systemImage: "terminal") }
+                    .tag(RootTab.terminal)
 
                 NativeSettingsView()
                     .environmentObject(chat)
                     .environmentObject(account)
                     .tabItem { Label("Настройки", systemImage: "slider.horizontal.3") }
+                    .tag(RootTab.settings)
             }
             .tint(OCTheme.accent)
+            .onOpenURL { url in
+                tab = .chat
+                chat.open(url)
+            }
         }
         .preferredColorScheme(.dark)
         .task { await chat.bootstrap() }

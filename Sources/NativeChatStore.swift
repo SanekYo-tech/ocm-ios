@@ -425,6 +425,56 @@ final class NativeChatStore: ObservableObject {
         UserDefaults.standard.set(name, forKey: Self.agentKey)
     }
 
+    /// Text the composer of a new, empty session shows. `open(_:)` starts the session and
+    /// sets it in the same breath; the chat view takes it and clears it.
+    @Published var draft: String = ""
+
+    /// A link (`ocm://…`) or a file another app handed over; both arrive through `onOpenURL`.
+    func open(_ url: URL) {
+        if AppLink.isFile(url) {
+            if let prompt = AppLink.importedFilePrompt(url) {
+                freshSession()
+                draft = prompt
+            }
+            return
+        }
+        Task { await follow(AppLink.parse(url)) }
+    }
+
+    /// `bootstrap()` ends with an empty composer. A link that launched the app can arrive
+    /// while the session store is still being loaded for it, and would be undone by that:
+    /// the link waits for the load, which `bootstrap()` finishes first.
+    private func follow(_ link: AppLink?) async {
+        guard let link else { return }
+        await bootstrap()
+        await AgentStore.shared.ensureLoaded()
+        // `bootstrap()` was resumed before this task; one yield lets it run to the end.
+        await Task.yield()
+        switch link {
+        case .run(let text):
+            freshSession()
+            send(text)
+        case .draft(let text):
+            freshSession()
+            draft = text
+        case .session(let id):
+            if sessions.contains(where: { $0.id == id }) {
+                openSession(id)
+            } else {
+                errorMessage = "Сессия не найдена"
+            }
+        case .newSession:
+            freshSession()
+        }
+    }
+
+    /// The empty composer, also while a run of another session is going on: `openSession(nil)`
+    /// leaves `busy` as it was, and the composer would offer Stop instead of Send.
+    private func freshSession() {
+        newSession()
+        busy = false
+    }
+
     // MARK: - events
 
     private func handle(_ event: [String: Any]) {
