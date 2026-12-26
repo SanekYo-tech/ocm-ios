@@ -104,6 +104,7 @@ jobs:
             EXPANDED_CODE_SIGN_IDENTITY="" \
             ONLY_ACTIVE_ARCH=NO \
             ARCHS=arm64 \
+            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             SKIP_INSTALL=NO
 
       - name: Package unsigned IPA
@@ -132,6 +133,39 @@ jobs:
           mkdir -p "$DYN"
           cp -R "$LIBDYN/." "$DYN/"
           rm -rf "$LIBDYN"
+
+          size() { du -sk "$PAYLOAD_APP/python" "$PAYLOAD_APP/Frameworks" "$PAYLOAD_APP/$APP_NAME" | tr '\n' ' '; echo; }
+          BEFORE="$(size)"
+          # --- Slimming: only size changes here, never behaviour. It runs before the signing below. ---
+          # CPython's own test modules are never imported by real code.
+          find "$DYN" \( -name '_test*.so' -o -name '_ctypes_test*.so' -o -name '_xxtestfuzz*.so' \
+            -o -name 'xxlimited*.so' -o -name 'xxsubtype*.so' \) -delete
+          # Stdlib parts that nothing else imports: turtle needs tkinter, curses its C module.
+          STDLIB="$PAYLOAD_APP/python/lib/python3.13"
+          rm -rf "$STDLIB/pydoc_data" "$STDLIB/venv" "$STDLIB/curses" "$STDLIB/wsgiref" "$STDLIB/turtle.py"
+          # libssh2 is built fat with arm64e, which third-party apps never run as.
+          LIBSSH2="$PAYLOAD_APP/Frameworks/libssh2.framework/libssh2"
+          if [ -f "$LIBSSH2" ] && lipo -archs "$LIBSSH2" | grep -qw arm64e; then
+            lipo "$LIBSSH2" -thin arm64 -output "$LIBSSH2.arm64"
+            mv "$LIBSSH2.arm64" "$LIBSSH2"
+          fi
+          # Prebuilt frameworks keep their debug symbols; stripping removes only local symbols, so
+          # linking and dlopen are unaffected. It invalidates existing signatures, hence the order.
+          while IFS= read -r -d '' fw; do
+            binary="$fw/$(basename "$fw" .framework)"
+            if [ -f "$binary" ]; then xcrun strip -S -x "$binary"; fi
+          done < <(find "$PAYLOAD_APP/Frameworks" -maxdepth 1 -name '*.framework' -print0)
+          while IFS= read -r -d '' so; do
+            xcrun strip -S -x "$so"
+          done < <(find "$DYN" -name '*.so' -print0)
+          echo "Size in KB before: $BEFORE"
+          echo "Size in KB after:  $(size)"
+          {
+            echo "### Size (KB): python / Frameworks / app binary"
+            echo "- before: $BEFORE"
+            echo "- after: $(size)"
+          } >> "$GITHUB_SUMMARY"
+
           # Every nested Mach-O file needs at least an ad-hoc signature before
           # sideloaders re-sign the app; lib-dynload is not a location
           # `codesign --deep` visits, so each module is signed explicitly.
@@ -143,7 +177,10 @@ jobs:
           while IFS= read -r -d '' fw; do
             codesign --force --deep --sign - --timestamp=none "$fw"
           done < <(find "$PAYLOAD_APP/Frameworks" -maxdepth 1 -name '*.framework' -print0)
-          codesign --verify --deep --strict "$PAYLOAD_APP/Frameworks/Python.framework"
+          # Every framework must verify: a binary stripped after signing would fail here.
+          for fw in "$PAYLOAD_APP/Frameworks/"*.framework; do
+            codesign --verify --deep --strict "$fw"
+          done
           cd "$RUNNER_TEMP/ipa"
           ditto -c -k --norsrc --keepParent Payload "$IPA"
           echo "IPA: $IPA"
@@ -156,13 +193,25 @@ jobs:
           echo "IPA_PATH=$IPA" >> "$GITHUB_ENV"
           echo "SHA_PATH=$IPA.sha256" >> "$GITHUB_ENV"
 
+      - name: Package dSYM
+        # Crash reports from a device can only be symbolicated with this file. It stays out of the IPA.
+        run: |
+          set -euo pipefail
+          DSYMS="$RUNNER_TEMP/OpenCodeMobile.xcarchive/dSYMs"
+          ARCHIVE_DSYM="$RUNNER_TEMP/OpenCode-iOS-$VERSION-${GITHUB_RUN_NUMBER}.dSYM.zip"
+          if [ ! -d "$DSYMS" ]; then
+            echo "::warning::the archive has no dSYMs directory"
+            exit 0
+          fi
+          (cd "$(dirname "$DSYMS")" && ditto -c -k --keepParent dSYMs "$ARCHIVE_DSYM")
+          ls -lh "$ARCHIVE_DSYM"
+
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
+          # The IPA, its checksum and the dSYM archive share this prefix.
           name: OpenCode-iOS-unsigned
-          path: |
-            ${{ env.IPA_PATH }}
-            ${{ env.SHA_PATH }}
+          path: ${{ runner.temp }}/OpenCode-iOS-*
           if-no-files-found: error
           retention-days: 14
 
@@ -197,8 +246,7 @@ jobs:
             Требования: iOS 17+, arm64. Liquid Glass — на iOS 26; на iOS 17–18 используется material-fallback.
 
             Ограничения iOS: нет Node/npm и компиляторов; Python работает без pip, но с ssl/sqlite3; терминал использует встроенный набор Unix-команд.
-          files: |
-            ${{ env.IPA_PATH }}
-            ${{ env.SHA_PATH }}
+          # The IPA, its checksum and the dSYM archive when the build produced one.
+          files: ${{ runner.temp }}/OpenCode-iOS-*
           make_latest: true
           fail_on_unmatched_files: true

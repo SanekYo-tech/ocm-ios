@@ -16,8 +16,9 @@ static const NSTimeInterval kOCMKillGrace = 10.0;
 // How long a pipe reader may need to see EOF once the command has ended.
 static const int64_t kOCMReaderGrace = 5 * NSEC_PER_SEC;
 static const useconds_t kOCMPollInterval = 20000;
-// How often the idle console thread looks for a stop request left over by a finished command.
-static const int64_t kOCMIdlePollNanos = 100 * NSEC_PER_MSEC;
+// Last-resort bound on waiting for the console thread. A job always ends by its own deadline
+// (10 minutes at most) plus the kill grace, so reaching this means something went wrong.
+static const int64_t kOCMConsoleWait = 20 * 60 * NSEC_PER_SEC;
 
 // MARK: - Capture
 
@@ -227,7 +228,6 @@ static dispatch_once_t gConsoleOnce;
 static pthread_t gConsoleThread = 0;
 static NSURL *gRootURL = nil;
 static atomic_int gRunning = 0;
-static atomic_int gKillRequested = 0;
 static atomic_int gStuckPid = 0;
 
 static OCMShellResult *OCMExecuteOnConsole(NSString *command,
@@ -255,11 +255,9 @@ static void *OCMConsoleMain(void *argument) {
                 }
                 continue;
             }
-            long timedOut = dispatch_semaphore_wait(gConsoleWakeUp, dispatch_time(DISPATCH_TIME_NOW, kOCMIdlePollNanos));
-            // A stop request nobody could act upon expires, so that it cannot hit a later command.
-            if (timedOut != 0 && atomic_load(&gRunning) == 0) {
-                atomic_store(&gKillRequested, 0);
-            }
+            // Sleeps until a block is queued: no wake-ups while the shell is idle, including
+            // while the app is kept alive in the background.
+            dispatch_semaphore_wait(gConsoleWakeUp, DISPATCH_TIME_FOREVER);
         }
     }
     return NULL;
@@ -305,7 +303,10 @@ void OCMShellRunSync(dispatch_block_t block) {
     }];
     dispatch_semaphore_signal(gConsoleWakeUp);
     [gConsoleLock unlock];
-    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, kOCMConsoleWait)) != 0) {
+        // The block stays queued and finishes on its own; this caller stops waiting instead of hanging.
+        NSLog(@"[shell] a console block did not finish in time");
+    }
 }
 
 // MARK: - Environment
@@ -482,9 +483,7 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         }
 
         // Stopped before it began: never start it.
-        BOOL stopPending = (atomic_load(&gKillRequested) != 0) || (shouldKill != nil && shouldKill());
-        if (stopPending) {
-            atomic_store(&gKillRequested, 0);
+        if (shouldKill != nil && shouldKill()) {
             killed = YES;
             exitCode = 130;
             goto cleanup;
@@ -574,12 +573,10 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         for (;;) {
             pthread_t lastThread = ios_getLastThreadId();
             if (ios_getThreadId(pid) == 0 && lastThread == 0) break;
-            BOOL wantsKill = (atomic_load(&gKillRequested) != 0) || (shouldKill != nil && shouldKill());
-            if (wantsKill) {
+            if (shouldKill != nil && shouldKill()) {
                 if (killStartedAt == nil) killStartedAt = [NSDate date];
                 ios_kill();
                 if (lastThread != 0) pthread_cancel(lastThread);
-                atomic_store(&gKillRequested, 0);
             }
             if (killStartedAt != nil && -[killStartedAt timeIntervalSinceNow] > kOCMKillGrace) {
                 abandoned = YES;
@@ -679,7 +676,9 @@ OCMShellResult *OCMRunCommand(NSString *command,
 }
 
 void OCMShellKill(void) {
-    atomic_store(&gKillRequested, 1);
+    // Jobs are stopped through the `shouldKill` closure they hand to OCMRunCommand, which names
+    // the job to stop. A global flag could only hit whichever job happened to be running next, so
+    // this function does nothing and stays only for source compatibility.
 }
 
 BOOL OCMShellIsRunning(void) {
