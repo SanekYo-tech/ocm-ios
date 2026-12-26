@@ -1,421 +1,803 @@
-import Foundation
+import Combine
 import Darwin
+import Foundation
+import ShellCore
 
-/// Serializes ios_system calls. ios_system keeps one current session, so agent tools
-/// and the visible terminal must never run a command at the same time.
+// MARK: - Result
+
+/// What one script run produced.
+struct ShellResult: Sendable, Equatable {
+    /// Status of the last command that ran: 124 after a timeout, 130 when stopped.
+    var code: Int32
+    /// Everything the script printed, bounded; ends with the stop notice when there was one.
+    var output: String
+    /// The directory the script ended in.
+    var cwd: String
+    var timedOut: Bool
+    var killed: Bool
+}
+
+// MARK: - Activity
+
+/// Which jobs hold the shell. It changes on the main thread; observe it to show that the agent is busy.
+final class ShellActivity: ObservableObject, @unchecked Sendable {
+    /// Jobs that are running or waiting for their turn.
+    @Published private(set) var activeJobIDs: Set<UUID> = []
+    /// The job that holds the console right now, if any.
+    @Published private(set) var runningJobID: UUID?
+
+    var isBusy: Bool { !activeJobIDs.isEmpty }
+
+    fileprivate func add(_ id: UUID) {
+        DispatchQueue.main.async { self.activeJobIDs.insert(id) }
+    }
+
+    fileprivate func markRunning(_ id: UUID) {
+        DispatchQueue.main.async { self.runningJobID = id }
+    }
+
+    fileprivate func remove(_ id: UUID) {
+        DispatchQueue.main.async {
+            self.activeJobIDs.remove(id)
+            if self.runningJobID == id { self.runningJobID = nil }
+        }
+    }
+}
+
+// MARK: - Runner
+
+/// Runs shell scripts. ShellCore tokenizes and plans them, its builtins run here in Swift, python and
+/// git go to the app's shims, and everything else goes to ios_system on its console thread.
 ///
-/// ios_system itself only understands one command (plus its own pipe/redirection
-/// parser). `&&`, `||` and `;` must be interpreted here; passing them through made
-/// ios_system treat them as arguments and was the source of the shell crashes.
-final class ShellRunner {
+/// Jobs are queued because ios_system has a single session: only one job runs at a time. Each job owns
+/// its working directory and its variables, so nothing carries over from one call to the next except
+/// what was `export`ed. A job whose caller gives up while it is still waiting is skipped, never run later.
+final class ShellRunner: @unchecked Sendable {
     static let shared = ShellRunner()
 
-    private let queue = DispatchQueue(label: "app.opencodemob.shell")
-    private var initialized = false
+    /// The terminal observes this to show that the agent is using the shell.
+    let activity = ShellActivity()
+
+    private static let environmentBuiltins: Set<String> = ["export", "unset", "set"]
+    private static let pathBuiltins: Set<String> = ["cd", "pwd"]
+    private static let pythonNames: Set<String> = ["python3", "python", "python3.13"]
+
     private let lock = NSLock()
-    private var directory = ""
-    private let directoryLock = NSLock()
+    private var waiting: [ShellJob] = []
+    private var running: ShellJob?
+    private let worker = DispatchQueue(label: "app.opencodemob.shell.jobs", qos: .utility)
+
+    private static let initLock = NSLock()
+    private static var initialized = false
 
     private init() {}
 
-    private func ensureShellInit() {
-        lock.lock(); defer { lock.unlock() }
-        if initialized { return }
+    var isBusy: Bool { activity.isBusy }
+
+    // MARK: public API
+
+    /// Runs `command` as one job and returns when it has ended.
+    ///
+    /// `cwd` is where the script starts and may be nil for the workspace; the result carries the
+    /// directory it ends in. `timeout` counts from the moment the job starts, not from the call.
+    /// `onOutput` receives text while commands are still running; the result holds the bounded whole.
+    /// Cancelling the calling Task skips the job while it waits and stops it while it runs.
+    func run(_ command: String, cwd: String?, timeout: TimeInterval = 90,
+             onOutput: (@Sendable (String) -> Void)? = nil) async -> ShellResult {
+        let job = ShellJob(command: command, cwd: cwd, timeout: timeout, onOutput: onOutput)
+        enqueue(job)
+        return await withTaskCancellationHandler(operation: { await job.value() },
+                                                onCancel: { ShellRunner.shared.cancel(job) })
+    }
+
+    /// The synchronous form, for callers that are already on a background thread. It refuses to wait
+    /// on the main thread: use `await run(...)` there.
+    func run(_ command: String, cwd: String? = nil, timeout: TimeInterval = 90) -> (code: Int32, output: String) {
+        if Thread.isMainThread {
+            return (ExitStatus.usage, "shell: run() cannot wait on the main thread; use `await run(...)`\n")
+        }
+        let job = ShellJob(command: command, cwd: cwd, timeout: timeout, onOutput: nil)
+        enqueue(job)
+        guard let result = job.wait(seconds: timeout + 30) else {
+            cancel(job)
+            return (ExitStatus.timeout, OutputPolicy.timeoutNotice() + "\n")
+        }
+        return (result.code, result.output)
+    }
+
+    /// Stops the running job and drops every job that is still waiting.
+    func cancelAll() {
+        lock.lock()
+        let queued = waiting
+        let current = running
+        lock.unlock()
+        for job in queued {
+            cancel(job)
+        }
+        if let current {
+            cancel(current)
+        }
+    }
+
+    // MARK: queue
+
+    private func enqueue(_ job: ShellJob) {
+        lock.lock()
+        waiting.append(job)
+        lock.unlock()
+        activity.add(job.id)
+        pump()
+    }
+
+    private func cancel(_ job: ShellJob) {
+        job.state.cancel()
+        lock.lock()
+        let index = waiting.firstIndex { $0 === job }
+        if let index {
+            waiting.remove(at: index)
+        }
+        lock.unlock()
+        if index != nil {
+            // It never ran and never will.
+            finish(job, ShellRunner.skipped(startDirectory: job.startDirectory))
+        } else {
+            job.interrupt(.cancelled)
+        }
+    }
+
+    /// Starts the next job unless one is already running.
+    private func pump() {
+        lock.lock()
+        guard running == nil, let next = waiting.first else {
+            lock.unlock()
+            return
+        }
+        waiting.removeFirst()
+        running = next
+        lock.unlock()
+        activity.markRunning(next.id)
+        worker.async { [self] in
+            finish(next, perform(next))
+        }
+    }
+
+    private func finish(_ job: ShellJob, _ result: ShellResult) {
+        lock.lock()
+        if running === job { running = nil }
+        lock.unlock()
+        // Bookkeeping first: the job's caller resumes only once the shell no longer counts as busy.
+        activity.remove(job.id)
+        job.complete(result)
+        pump()
+    }
+
+    private static func skipped(startDirectory: String) -> ShellResult {
+        ShellResult(code: ExitStatus.killed, output: OutputPolicy.killedNotice() + "\n",
+                    cwd: startDirectory, timedOut: false, killed: true)
+    }
+
+    private static func ensureInitialized() {
+        initLock.lock()
+        defer { initLock.unlock() }
+        guard !initialized else { return }
         AgentPaths.prepare()
         OCMShellInit(AgentPaths.workspace.path)
-        SetDirectory(AgentPaths.workspace.path)
         initialized = true
     }
 
-    var lastWorkingDirectory: String {
-        directoryLock.lock(); defer { directoryLock.unlock() }
-        return directory
-    }
+    // MARK: one job
 
-    private func SetDirectory(_ path: String) {
-        directoryLock.lock(); directory = path; directoryLock.unlock()
-    }
-
-    func run(_ command: String, cwd: String? = nil, timeout: TimeInterval = 90) -> (code: Int32, output: String) {
-        let sem = DispatchSemaphore(value: 0)
-        var code: Int32 = 1
-        var output = ""
-        queue.async {
-            let result = self.executeScript(command,
-                                           cwd: cwd ?? AgentPaths.workspace.path,
-                                           timeout: timeout)
-            code = result.code
-            output = result.output
-            self.SetDirectory(result.cwd)
-            sem.signal()
+    private func perform(_ job: ShellJob) -> ShellResult {
+        job.begin()
+        if job.state.isCancelled {
+            return ShellRunner.skipped(startDirectory: job.startDirectory)
         }
-        if sem.wait(timeout: .now() + timeout) == .timedOut {
-            OCMShellKill()
-            _ = sem.wait(timeout: .now() + 5)
-            return (124, output + "\n[команда остановлена по таймауту]")
-        }
-        return (code, output)
-    }
-
-    func runAsync(_ command: String, cwd: String?, timeout: TimeInterval = 90,
-                  completion: @escaping (Int32, String) -> Void) {
-        queue.async {
-            let result = self.executeScript(command,
-                                           cwd: cwd ?? AgentPaths.workspace.path,
-                                           timeout: timeout)
-            self.SetDirectory(result.cwd)
-            DispatchQueue.main.async { completion(result.code, result.output) }
-        }
-    }
-
-    func hasCommand(_ command: String) -> Bool {
-        ensureShellInit()
-        return OCMShellHasCommand(command)
-    }
-
-    func kill() {
-        OCMShellKill()
-    }
-
-    // MARK: - script interpretation
-
-    private struct ScriptResult {
-        var code: Int32
-        var output: String
-        var cwd: String
-    }
-
-    /// Split at top-level `&&`, `||`, `;` and newlines. Quotes and escapes are
-    /// preserved for the command implementations; a single `|`, `&`, `>` or `<`
-    /// stays inside its command and is handled by ios_system.
-    private func splitScript(_ script: String) -> [String] {
-        var tokens: [String] = []
-        var current = ""
-        var quote: Character? = nil
-        let chars = Array(script)
-        var index = 0
-
-        func flush() {
-            let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { tokens.append(trimmed) }
-            current.removeAll()
+        ShellRunner.ensureInitialized()
+        let output = JobOutput(onOutput: job.onOutput)
+        var context = ShellRunner.makeContext(startDirectory: job.startDirectory)
+        var code = ExitStatus.ok
+        do {
+            let tokens = try ScriptTokenizer.tokenize(job.command)
+            code = try ExecutionPlan.run(tokens, state: job.state) { command in
+                try self.execute(command, context: &context, job: job, output: output)
+            }
+        } catch let error as ShellSyntaxError {
+            // Nothing has run: the whole script is refused.
+            output.print(error.message + "\n")
+            code = ExitStatus.usage
+        } catch let exit as ShellExit {
+            code = exit.status
+        } catch {
+            output.print("shell: \(error.localizedDescription)\n")
+            code = ExitStatus.general
         }
 
-        while index < chars.count {
-            let c = chars[index]
-            if let active = quote {
-                current.append(c)
-                if c == "\\", index + 1 < chars.count {
-                    current.append(chars[index + 1])
-                    index += 2
+        var text = output.finish()
+        var timedOut = false
+        var killed = false
+        switch job.interruption {
+        case .cancelled:
+            killed = true
+            code = ExitStatus.killed
+        case .timeout:
+            timedOut = true
+            code = ExitStatus.timeout
+        case nil:
+            // The plan stopped in front of a command because the state changed in between.
+            if code == ExitStatus.timeout && job.state.isTimedOut { timedOut = true }
+            if code == ExitStatus.killed && job.state.isCancelled { killed = true }
+        }
+        if timedOut { text = ShellRunner.append(OutputPolicy.timeoutNotice(), to: text) }
+        if killed { text = ShellRunner.append(OutputPolicy.killedNotice(), to: text) }
+        return ShellResult(code: code, output: text, cwd: context.cwd.path, timedOut: timedOut, killed: killed)
+    }
+
+    private static func append(_ notice: String, to text: String) -> String {
+        guard !text.isEmpty else { return notice + "\n" }
+        return text + (text.hasSuffix("\n") ? "" : "\n") + notice + "\n"
+    }
+
+    /// The workspace as the shell sees it, with the environment external commands see.
+    private static func makeContext(startDirectory: String) -> ShellContext {
+        let workspace = AgentPaths.workspace
+        return ShellContext(cwd: URL(fileURLWithPath: startDirectory),
+                            workspace: workspace,
+                            environment: ShellEnvironment(variables: OCMShellEnvironment(),
+                                                          pid: Int32(ProcessInfo.processInfo.processIdentifier),
+                                                          home: workspace.path),
+                            system: systemInfo)
+    }
+
+    /// What the device really reports, for `uname` and `id`.
+    private static let systemInfo: SystemInfo = {
+        var info = SystemInfo.iPhone
+        info.uid = Int32(getuid())
+        info.gid = Int32(getgid())
+        var kernel = utsname()
+        _ = uname(&kernel)
+        info.nodeName = cString(kernel.nodename)
+        info.kernelRelease = cString(kernel.release)
+        info.kernelVersion = cString(kernel.version)
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        info.osVersion = "iOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
+        return info
+    }()
+
+    /// A NUL-terminated C array as imported from `utsname` (a tuple of `Int8`), as a string.
+    private static func cString(_ field: Any) -> String {
+        var text = ""
+        for element in Mirror(reflecting: field).children {
+            guard let byte = element.value as? Int8, byte != 0 else { break }
+            text.append(UnicodeScalar(UInt8(bitPattern: byte)))
+        }
+        return text
+    }
+
+    // MARK: one command
+
+    private enum ShimRoute { case none, python, git }
+
+    /// Runs one command of a script and returns its status; its output goes through `output`.
+    private func execute(_ command: ShellCommand, context: inout ShellContext, job: ShellJob,
+                         output: JobOutput) throws -> Int32 {
+        if command.hasBackground {
+            // A command that outlives the call would keep writing into pipes that are gone.
+            output.print("shell: background commands (&) are not supported\n")
+            return ExitStatus.usage
+        }
+        let name = command.name
+        let plumbing = command.hasPipe || command.hasRedirect
+
+        // python and git are the app's own implementations; they never go through ios_system.
+        let route = ShellRunner.shimRoute(command)
+        if route != .none {
+            guard !plumbing else {
+                let what = route == .python ? "python" : "git"
+                output.print("shell: \(name): pipes and redirects are not supported for \(what)\n")
+                return ExitStatus.usage
+            }
+            return runShim(route, command: command, context: context, job: job, output: output)
+        }
+
+        if !plumbing, ShellRunner.environmentBuiltins.contains(name) {
+            return runEnvironmentBuiltin(command, context: &context, output: output)
+        }
+        if Builtins.canHandle(command) {
+            return try runBuiltin(command, context: &context, output: output)
+        }
+        if !plumbing, name == "ls", let status = runLs(command, context: &context, output: output) {
+            return status
+        }
+        return runExternal(command, context: context, job: job, output: output)
+    }
+
+    private static func shimRoute(_ command: ShellCommand) -> ShimRoute {
+        let text = command.textWithoutAssignments
+        if pythonNames.contains(command.name) || OCMPythonIsCommand(text) { return .python }
+        if OCMGitIsCommand(text) { return .git }
+        return .none
+    }
+
+    // MARK: builtins
+
+    private func runBuiltin(_ command: ShellCommand, context: inout ShellContext, output: JobOutput) throws -> Int32 {
+        let result: BuiltinResult
+        if let builtin = Builtins.lookup(name: command.name), ShellRunner.pathBuiltins.contains(command.name) {
+            result = ShellRunner.withAssignments(command, context: &context) { context in
+                let argv = context.arguments(command.textWithoutAssignments, expandTilde: true)
+                let paths = ShellRunner.rebasingPaths(argv, workspacePath: context.workspace.path)
+                return builtin.run(paths, context: &context)
+            }
+        } else {
+            result = Builtins.run(command, context: &context)
+                ?? BuiltinResult(status: ExitStatus.notFound, output: "shell: \(command.name): command not found\n",
+                                 stdoutOnly: false)
+        }
+        output.print(OutputPolicy.normalize(result.output))
+        if result.shouldExit {
+            throw ShellExit(status: result.status)
+        }
+        return result.status
+    }
+
+    /// `ls` in Swift when its flags are covered; nil tells the caller to use the real `ls`.
+    private func runLs(_ command: ShellCommand, context: inout ShellContext, output: JobOutput) -> Int32? {
+        let arguments = ShellRunner.withAssignments(command, context: &context) { context in
+            context.arguments(command.textWithoutAssignments, expandTilde: true)
+        }
+        let argv = ShellRunner.rebacingPaths(arguments, workspacePath: context.workspace.path)
+        guard LsBuiltin.isSupported(argv) else { return nil }
+        let result = LsBuiltin.run(argv, context: &context)
+        output.print(OutputPolicy.normalize(result.output))
+        return result.status
+    }
+
+    /// `cd /sub` means `<workspace>/sub`: an absolute operand outside the workspace is re-rooted in it.
+    /// ShellCore still enforces the sandbox afterwards, for `..` and for symlinks. Options are left
+    /// alone, and so is everything that follows `--`.
+    static func rebasingPaths(_ argv: [String], workspacePath: String) -> [String] {
+        guard argv.count > 1 else { return argv }
+        var result = [argv[0]]
+        var operandsOnly = false
+        for argument in argv.dropFirst() {
+            if !operandsOnly {
+                if argument == "--" {
+                    operandsOnly = true
+                    result.append(argument)
                     continue
                 }
-                if c == active { quote = nil }
-                index += 1
-                continue
-            }
-            if c == "'" || c == "\"" {
-                quote = c
-                current.append(c)
-                index += 1
-                continue
-            }
-            if c == "\\", index + 1 < chars.count {
-                current.append(c)
-                current.append(chars[index + 1])
-                index += 2
-                continue
-            }
-            if c == "&", index + 1 < chars.count, chars[index + 1] == "&" {
-                flush()
-                tokens.append("&&")
-                index += 2
-                continue
-            }
-            if c == "|", index + 1 < chars.count, chars[index + 1] == "|" {
-                flush()
-                tokens.append("||")
-                index += 2
-                continue
-            }
-            if c == ";" || c == "\n" {
-                flush()
-                index += 1
-                continue
-            }
-            current.append(c)
-            index += 1
-        }
-        flush()
-        return tokens
-    }
-
-    private func words(_ command: String) -> [String] {
-        var result: [String] = []
-        var current = ""
-        var quote: Character? = nil
-        let chars = Array(command)
-        var index = 0
-        func flush() {
-            if !current.isEmpty { result.append(current) }
-            current.removeAll()
-        }
-        while index < chars.count {
-            let c = chars[index]
-            if let active = quote {
-                if c == active {
-                    quote = nil
-                } else if c == "\\", active == "\"", index + 1 < chars.count {
-                    current.append(chars[index + 1])
-                    index += 1
-                } else {
-                    current.append(c)
-                }
-                index += 1
-                continue
-            }
-            if c == "'" || c == "\"" {
-                quote = c
-            } else if c == "\\", index + 1 < chars.count {
-                current.append(chars[index + 1])
-                index += 1
-            } else if c == " " || c == "\t" {
-                flush()
-            } else {
-                current.append(c)
-            }
-            index += 1
-        }
-        flush()
-        return result
-    }
-
-    private func executeScript(_ script: String, cwd initialCwd: String, timeout: TimeInterval) -> ScriptResult {
-        let tokens = splitScript(script)
-        var cwd = initialCwd
-        var lastCode: Int32 = 0
-        var output = ""
-        var runNext = true
-
-        for token in tokens {
-            if token == "&&" {
-                runNext = lastCode == 0
-                continue
-            }
-            if token == "||" {
-                runNext = lastCode != 0
-                continue
-            }
-            if token == ";" {
-                runNext = true
-                continue
-            }
-            guard runNext else { continue }
-            let result = executeCommand(token, cwd: cwd, timeout: timeout)
-            cwd = result.cwd
-            lastCode = result.code
-            if !result.output.isEmpty {
-                output += result.output
-                if !output.hasSuffix("\n") { output += "\n" }
-            }
-        }
-        return ScriptResult(code: lastCode, output: output, cwd: cwd)
-    }
-
-    private func executeCommand(_ command: String, cwd: String, timeout: TimeInterval) -> (code: Int32, output: String, cwd: String) {
-        var cwd = cwd
-        let parts = words(command)
-
-        if parts.first == "cd" {
-            let target: String
-            if parts.count < 2 || parts[1].isEmpty {
-                target = AgentPaths.workspace.path
-            } else if parts[1] == "~" {
-                target = AgentPaths.workspace.path
-            } else if parts[1].hasPrefix("~/") {
-                target = AgentPaths.workspace.path + "/" + String(parts[1].dropFirst(2))
-            } else {
-                target = parts[1]
-            }
-            let candidate = target.hasPrefix("/") ? target : cwd + "/" + target
-            guard let url = AgentPaths.resolve(candidate) else {
-                return (1, "cd: outside workspace\n", cwd)
-            }
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-                return (1, "cd: no such directory\n", cwd)
-            }
-            cwd = url.path
-            return (0, "", cwd)
-        }
-
-        if parts.first == "pwd" {
-            return (0, cwd + "\n", cwd)
-        }
-
-        if parts.first == "ls", !command.contains("|"), !command.contains(">"), !command.contains("<") {
-            return nativeLS(parts, cwd: cwd)
-        }
-
-        if parts.first == "echo" {
-            return (0, nativeEcho(parts, cwd: cwd), cwd)
-        }
-
-        if parts.first == "uname" {
-            let flags = Set(parts.dropFirst())
-            if flags.contains("-a") {
-                return (0, "Darwin iPhone \(ProcessInfo.processInfo.operatingSystemVersionString) arm64\n", cwd)
-            }
-            return (0, (flags.contains("-s") ? "Darwin\n" : "Darwin\n"), cwd)
-        }
-
-        if parts.first == "id" {
-            return (0, "uid=\(getuid()) gid=\(getgid())\n", cwd)
-        }
-
-        if parts.first == "sw_vers" {
-            return (127, "sw_vers: command not found (macOS-only command)\n", cwd)
-        }
-
-        if OCMPythonIsCommand(command) {
-            let text = OCMPythonRun(command, cwd) ?? ""
-            return (Int32(OCMPythonLastExit()), text, cwd)
-        }
-        if OCMGitIsCommand(command) {
-            let text = OCMGitRun(command, cwd) ?? ""
-            return (Int32(OCMGitLastExit()), text, cwd)
-        }
-
-        if let first = parts.first, !first.contains("/"), !first.contains("="),
-           !OCMShellHasCommand(first),
-           !["export", "unset", "set", "true", "false", "help", "test", "[",
-             "alias", "unalias", "history", "type", "command", "which", "source", ".",
-             "sh", "dash", "bash", "umask", "jobs", "bg", "fg", "wait"].contains(first) {
-            return (127, "shell: \(first): command not found\n", cwd)
-        }
-
-        ensureShellInit()
-
-        var code: Int32 = 0
-        let text = OCMRunCommand(command, cwd, &code) ?? ""
-        return (code, text, cwd)
-    }
-
-    private func nativeEcho(_ parts: [String], cwd: String) -> String {
-        var args = Array(parts.dropFirst())
-        var newline = true
-        if args.first == "-n" {
-            newline = false
-            args.removeFirst()
-        }
-        let expanded = args.map { expandVariables($0, cwd: cwd) }
-        return expanded.joined(separator: " ") + (newline ? "\n" : "")
-    }
-
-    private func expandVariables(_ input: String, cwd: String) -> String {
-        let chars = Array(input)
-        var result = ""
-        var index = 0
-        while index < chars.count {
-            if chars[index] != "$" {
-                result.append(chars[index])
-                index += 1
-                continue
-            }
-            index += 1
-            guard index < chars.count else { result.append("$"); break }
-            var name = ""
-            if chars[index] == "{" {
-                index += 1
-                while index < chars.count, chars[index] != "}" {
-                    name.append(chars[index])
-                    index += 1
-                }
-                if index < chars.count { index += 1 }
-            } else {
-                while index < chars.count, chars[index].isLetter || chars[index].isNumber || chars[index] == "_" {
-                    name.append(chars[index])
-                    index += 1
+                if argument.hasPrefix("-") {
+                    result.append(argument)
+                    continue
                 }
             }
-            if name == "PWD" { result += cwd; continue }
-            if name == "SHELL" { result += (ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh"); continue }
-            if name == "HOME" { result += AgentPaths.workspace.path; continue }
-            result += ProcessInfo.processInfo.environment[name] ?? ""
+            result.append(ShellRunner.rebased(argument, workspacePath: workspacePath))
         }
         return result
     }
 
-    /// fast, non-recursive ls used by the terminal. ios_system's ls can wait
-    /// on its file coordinator while the app is busy; this path is synchronous
-    /// and covers the normal `ls`, `ls -l`, `ls -la` cases.
-    private func nativeLS(_ parts: [String], cwd: String) -> (code: Int32, output: String, cwd: String) {
-        var long = false, all = false, one = false
-        var paths: [String] = []
-        for part in parts.dropFirst() {
-            if part.hasPrefix("-") && part != "-" {
-                for flag in part.dropFirst() {
-                    if flag == "l" { long = true }
-                    if flag == "a" { all = true }
-                    if flag == "1" { one = true }
-                }
-            } else {
-                paths.append(part)
-            }
-        }
-        if paths.isEmpty { paths = ["."] }
+    private static func rebased(_ operand: String, workspacePath: String) -> String {
+        guard operand.hasPrefix("/") else { return operand }
+        // `AgentPaths.relative` returns the full path when the URL is not below the workspace.
+        if !AgentPaths.relative(URL(fileURLWithPath: operand)).hasPrefix("/") { return operand }
+        return workspacePath + "/" + String(operand.dropFirst())
+    }
 
-        var lines: [String] = []
-        for raw in paths {
-            let candidate = raw.hasPrefix("/") ? raw : cwd + "/" + raw
-            guard let url = AgentPaths.resolve(candidate) else {
-                lines.append("ls: \(raw): No such file or directory")
-                continue
-            }
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
-                lines.append("ls: \(raw): No such file or directory")
-                continue
-            }
-            let urls: [URL]
-            if isDir.boolValue {
-                urls = (try? FileManager.default.contentsOfDirectory(
-                    at: url,
-                    includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
-                    options: [])) ?? []
+    /// Runs `body` with the command's leading `NAME=value` words in effect, then undoes them.
+    static func withAssignments<Result>(_ command: ShellCommand, context: inout ShellContext,
+                                        _ body: (inout ShellContext) -> Result) -> Result {
+        guard !command.assignments.isEmpty else { return body(&context) }
+        var previous: [String: String] = [:]
+        var added: Set<String> = []
+        for assignment in command.assignments {
+            let value = WordSplitter.argv(assignment.value, environment: context.environment).first ?? ""
+            if let existing = context.environment.variables[assignment.name] {
+                previous[assignment.name] = existing
             } else {
-                urls = [url]
+                added.insert(assignment.name)
             }
-            let filtered = urls.filter { all || !$0.lastPathComponent.hasPrefix(".") }
-                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            if paths.count > 1, isDir.boolValue { lines.append(raw + ":") }
-            for item in filtered {
-                let name = item.lastPathComponent
-                if !long && !one {
-                    lines.append(name)
-                } else {
-                    var itemIsDir: ObjCBool = false
-                    FileManager.default.fileExists(atPath: item.path, isDirectory: &itemIsDir)
-                    let values = try? item.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-                    let attributes = try? FileManager.default.attributesOfItem(atPath: item.path)
-                    let perm = (attributes?[.posixPermissions] as? NSNumber)?.intValue ?? 0
-                    let kind = itemIsDir.boolValue ? "d" : "-"
-                    var mode = kind
-                    let bits: [(Int, String)] = [(0o400, "r"), (0o200, "w"), (0o100, "x"),
-                                                 (0o040, "r"), (0o020, "w"), (0o010, "x"),
-                                                 (0o004, "r"), (0o002, "w"), (0o001, "x")]
-                    for (mask, char) in bits { mode += (perm & mask) != 0 ? char : "-" }
-                    let size = itemIsDir.boolValue ? 0 : (values?.fileSize ?? 0)
-                    let date = values?.contentModificationDate ?? Date(timeIntervalSince1970: 0)
-                    let df = DateFormatter()
-                    df.locale = Locale(identifier: "en_US_POSIX")
-                    df.dateFormat = "MMM dd HH:mm"
-                    lines.append("\(mode) 1 mobile mobile \(size) \(df.string(from: date)) \(name)")
-                }
-            }
-            if paths.count > 1, isDir.boolValue { lines.append("") }
+            context.environment[assignment.name] = value
         }
-        if let last = lines.last, last.isEmpty { lines.removeLast() }
-        return (0, lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n", cwd)
+        let result = body(&context)
+        for (name, value) in previous {
+            context.environment.variables[name] = value
+        }
+        for name in added {
+            context.environment.variables[name] = nil
+        }
+        return result
+    }
+
+    // MARK: export / unset / set
+
+    private func runEnvironmentBuiltin(_ command: ShellCommand, context: inout ShellContext,
+                                       output: JobOutput) -> Int32 {
+        let status: Int32
+        let text: String
+        (status, text) = ShellRunner.withAssignments(command, context: &context) { context in
+            let arguments = Array(context.arguments(command.textWithoutAssignments).dropFirst())
+            switch command.name {
+            case "export":
+                return ShellRunner.runExport(arguments, context: &context)
+            case "unset":
+                return ShellRunner.runUnset(arguments, context: &context)
+            default:
+                return ShellRunner.runSet(arguments, context: context)
+            }
+        }
+        output.print(text)
+        return status
+    }
+
+    /// `export` lists the variables; `export NAME=value` and `export NAME` export to external commands.
+    private static func runExport(_ arguments: [String], context: inout ShellContext) -> (Int32, String) {
+        if arguments.isEmpty || arguments == ["-p"] {
+            return (ExitStatus.ok, variableLines(context.environment))
+        }
+        var errors = ""
+        for argument in arguments {
+            if argument.hasPrefix("-"), argument.count > 1 {
+                if argument != "-p" {
+                    return (ExitStatus.usage, "export: \(argument): invalid option\n")
+                }
+                continue
+            }
+            let name: String
+            let value: String?
+            if let equals = argument.firstIndex(of: "=") {
+                name = String(argument[..<equals])
+                value = String(argument[argument.index(after: equals)...])
+            } else {
+                name = argument
+                value = context.environment[argument]
+            }
+            guard isName(name) else {
+                errors += "export: `\(argument)': not a valid identifier\n"
+                continue
+            }
+            // A variable that was never set is only marked for export.
+            if let value {
+                context.environment[name] = value
+                OCMShellSetEnvironmentValue(name, value)
+            }
+        }
+        return (errors.isEmpty ? ExitStatus.ok : ExitStatus.general, errors)
+    }
+
+    private static func runUnset(_ arguments: [String], context: inout ShellContext) -> (Int32, String) {
+        var errors = ""
+        for argument in arguments {
+            guard isName(argument) else {
+                errors += "unset: `\(argument)': not a valid identifier\n"
+                continue
+            }
+            context.environment.variables[argument] = nil
+            OCMShellUnsetEnvironmentValue(argument)
+        }
+        return (errors.isEmpty ? ExitStatus.ok : ExitStatus.general, errors)
+    }
+
+    /// `set` lists the variables; its options are not supported and say so.
+    private static func runSet(_ arguments: [String], context: ShellContext) -> (Int32, String) {
+        guard let option = arguments.first else {
+            return (ExitStatus.ok, variableLines(context.environment))
+        }
+        return (ExitStatus.general, "set: \(option): options are not supported\n")
+    }
+
+    /// `NAME=value` for every variable, sorted by name.
+    private static func variableLines(_ environment: ShellEnvironment) -> String {
+        let names = environment.variables.keys.sorted()
+        guard !names.isEmpty else { return "" }
+        return names.map { "\($0)=\(environment.variables[$0] ?? "")" }.joined(separator: "\n") + "\n"
+    }
+
+    /// `[A-Za-z_][A-Za-z0-9_]*`
+    private static func isName(_ text: String) -> Bool {
+        let scalars = Array(text.unicodeScalars)
+        guard let first = scalars.first, isLetter(first) || first == "_" else { return false }
+        return scalars.dropFirst().allSatisfy { isLetter($0) || isDigit($0) || $0 == "_" }
+    }
+
+    private static func isLetter(_ scalar: Unicode.Scalar) -> Bool {
+        (0x61...0x7A).contains(scalar.value) || (0x41...0x5A).contains(scalar.value)
+    }
+
+    private static func isDigit(_ scalar: Unicode.Scalar) -> Bool {
+        (0x30...0x39).contains(scalar.value)
+    }
+
+    // MARK: shims
+
+    private func runShim(_ route: ShimRoute, command: ShellCommand, context: ShellContext,
+                         job: ShellJob, output: JobOutput) -> Int32 {
+        let text = command.textWithoutAssignments
+        let cwd = context.cwd.path
+        job.setExecutorActive(true)
+        let result: String
+        let status: Int32
+        if route == .python {
+            result = OCMPythonRun(text, cwd)
+            status = Int32(OCMPythonLastExit())
+        } else {
+            result = OCMGitRun(text, cwd)
+            status = Int32(OCMGitLastExit())
+        }
+        job.setExecutorActive(false)
+        // The shim returns everything at once; the caller's stream still gets it as one chunk.
+        output.print(OutputPolicy.normalize(result))
+        return status
+    }
+
+    // MARK: external commands
+
+    private func runExternal(_ command: ShellCommand, context: ShellContext, job: ShellJob,
+                             output: JobOutput) -> Int32 {
+        let name = command.name
+        switch OCMShellHasCommand(name) {
+        case .missing:
+            output.print("shell: \(name): command not found\n")
+            return ExitStatus.notFound
+        case .unavailable:
+            output.print("shell: \(name): is not available on this device\n")
+            return ExitStatus.notFound
+        case .available:
+            break
+        }
+        // `NAME=value` words are exported for this command only (ios_system gives it its own table).
+        let assignments: [[String]] = command.assignments.map { assignment in
+            [assignment.name, WordSplitter.argv(assignment.value, environment: context.environment).first ?? ""]
+        }
+        let stream = ChunkStream(output: output)
+        job.setExecutorActive(true)
+        let result = OCMRunCommand(command.textWithoutAssignments, context.cwd.path, assignments,
+                                   command.stdin.map { Data($0.utf8) },
+                                   { job.wantsKill() },
+                                   { data, _ in stream.feed(data) })
+        job.setExecutorActive(false)
+        if result.killed { return ExitStatus.killed }
+        if let failure = result.failure {
+            output.print(failure)
+            return result.exitCode
+        }
+        output.print(ShellRunner.text(from: result))
+        return result.exitCode
+    }
+
+    /// Decodes what the command kept, cutting between the head and the tail on character boundaries.
+    static func text(from result: OCMShellResult) -> String {
+        let bytes = [UInt8](result.bytes)
+        let headLength = min(Int(result.headLength), bytes.count)
+        let head = OutputPolicy.trimToScalarBoundary(Array(bytes[..<headLength]), limit: headLength)
+        if OutputPolicy.isBinary(head) {
+            return OutputPolicy.binaryNotice(count: Int(result.totalBytes)) + "\n"
+        }
+        var text = OutputPolicy.decode(head)
+        guard result.truncated else { return text }
+        var tail = Array(bytes[headLength...])
+        // The tail begins wherever the bytes ran out: drop the rest of a cut character.
+        while let first = tail.first, first & 0xC0 == 0x80 {
+            tail.removeFirst()
+        }
+        if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
+        text += OutputPolicy.truncationMarker + "\n" + OutputPolicy.decode(tail)
+        return text
+    }
+}
+
+// MARK: - Output
+
+/// Collects what a script printed. Text can also be forwarded as it arrives, for a live view.
+final class JobOutput: @unchecked Sendable {
+    private static let head = 64_000
+    private static let tail = 256_000
+
+    private let lock = NSLock()
+    private let onOutput: (@Sendable (String) -> Void)?
+    private var text = ""
+    private var estimatedCount = 0
+    private var closed = false
+
+    init(onOutput: (@Sendable (String) -> Void)?) {
+        self.onOutput = onOutput
+    }
+
+    /// Forwards text that is already accounted for elsewhere (live bytes of an external command).
+    func stream(_ chunk: String) {
+        guard !chunk.isEmpty, let onOutput else { return }
+        lock.lock()
+        let open = !closed
+        lock.unlock()
+        if open { onOutput(chunk) }
+    }
+
+    /// Adds a command's output to the script output and forwards it.
+    func print(_ piece: String) {
+        guard !piece.isEmpty else { return }
+        lock.lock()
+        guard !closed else {
+            lock.unlock()
+            return
+        }
+        text += piece
+        estimatedCount += piece.count
+        if estimatedCount > 2 * (JobOutput.head + JobOutput.tail) {
+            text = OutputPolicy.cap(text, head: JobOutput.head, tail: JobOutput.tail)
+            estimatedCount = text.count
+        }
+        lock.unlock()
+        onOutput?(piece)
+    }
+
+    /// The bounded whole; nothing is accepted afterwards.
+    func finish() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        closed = true
+        return OutputPolicy.cap(text, head: JobOutput.head, tail: JobOutput.tail)
+    }
+}
+
+/// Decodes the live bytes of an external command without cutting a character between two chunks.
+final class ChunkStream: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [UInt8] = []
+    private let output: JobOutput
+
+    init(output: JobOutput) {
+        self.output = output
+    }
+
+    func feed(_ data: Data) {
+        guard !data.isEmpty else { return }
+        lock.lock()
+        pending.append(contentsOf: data)
+        let complete = ChunkStream.completePrefixCount(pending)
+        let text: String
+        if complete == pending.count {
+            text = OutputPolicy.decode(pending)
+            pending.removeAll(keepingCapacity: true)
+        } else {
+            text = OutputPolicy.decode(Array(pending[..<complete]))
+            pending.removeFirst(complete)
+        }
+        lock.unlock()
+        output.stream(text)
+    }
+
+    /// How many bytes at the start of `bytes` end on a UTF-8 character boundary.
+    static func completePrefixCount(_ bytes: [UInt8]) -> Int {
+        let count = bytes.count
+        var index = count - 1
+        var continuations = 0
+        while index >= 0, continuations < 4, bytes[index] & 0xC0 == 0x80 {
+            continuations += 1
+            index -= 1
+        }
+        guard index >= 0, continuations < 4 else { return count }
+        let lead = bytes[index]
+        if lead & 0xC0 == 0x80 || lead & 0x80 == 0 { return count }   // invalid, or ASCII
+        let expected: Int
+        switch lead {
+        case 0xC0...0xDF: expected = 2
+        case 0xE0...0xEF: expected = 3
+        case 0xF0...0xF7: expected = 4
+        default: return count
+        }
+        return count - index >= expected ? count : index
+    }
+}
+
+// MARK: - Job
+
+/// One queued or running script, with everything its caller and its commands need to coordinate.
+final class ShellJob: @unchecked Sendable {
+    enum Interruption { case cancelled, timeout }
+
+    let id = UUID()
+    let command: String
+    let timeout: TimeInterval
+    /// Cancellation and deadline, shared with the plan. The deadline starts when the job leaves the queue.
+    let state = ExecutionState()
+    let startDirectory: String
+    let onOutput: (@Sendable (String) -> Void)?
+
+    private let lock = NSLock()
+    private var killRequested = false
+    private var executorActive = false
+    private var interrupted: Interruption?
+    private var finished = false
+    private var result: ShellResult?
+    private var continuations: [CheckedContinuation<ShellResult, Never>] = []
+    private var deadlineWork: DispatchWorkItem?
+    private let semaphore = DispatchSemaphore(value: 0)
+
+    init(command: String, cwd: String?, timeout: TimeInterval, onOutput: (@Sendable (String) -> Void)?) {
+        self.command = command
+        self.timeout = max(1, timeout)
+        self.onOutput = onOutput
+        self.startDirectory = cwd.flatMap { AgentPaths.resolve($0) }?.path ?? AgentPaths.workspace.path
+    }
+
+    /// Arms the deadline now that the job has started.
+    func begin() {
+        let seconds = timeout
+        state.deadline = Date(timeIntervalSinceNow: seconds)
+        let work = DispatchWorkItem { [weak self] in self?.interrupt(.timeout) }
+        lock.lock()
+        deadlineWork = work
+        lock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    /// Stops whatever this job is running right now; a job between commands is stopped by the plan.
+    func interrupt(_ reason: Interruption) {
+        lock.lock()
+        if interrupted == nil { interrupted = reason }
+        let active = executorActive && !finished
+        if active { killRequested = true }
+        lock.unlock()
+        guard active else { return }
+        // The shims block their caller; only they can stop a running script or clone.
+        OCMPythonCancel()
+        OCMGitCancel()
+    }
+
+    /// Marks whether a command is executing; a stop is only delivered while one is.
+    func setExecutorActive(_ active: Bool) {
+        lock.lock()
+        executorActive = active
+        lock.unlock()
+    }
+
+    /// Read on the console thread while an external command runs.
+    func wantsKill() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return killRequested
+    }
+
+    var interruption: Interruption? {
+        lock.lock()
+        defer { lock.unlock() }
+        return interrupted
+    }
+
+    func complete(_ value: ShellResult) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        result = value
+        let pending = continuations
+        continuations.removeAll()
+        deadlineWork?.cancel()
+        lock.unlock()
+        semaphore.signal()
+        for continuation in pending {
+            continuation.resume(returning: value)
+        }
+    }
+
+    func value() async -> ShellResult {
+        await withCheckedContinuation { (continuation: CheckedContinuation<ShellResult, Never>) in
+            lock.lock()
+            if let value = result {
+                lock.unlock()
+                continuation.resume(returning: value)
+            } else {
+                continuations.append(continuation)
+                lock.unlock()
+            }
+        }
+    }
+
+    func wait(seconds: TimeInterval) -> ShellResult? {
+        guard semaphore.wait(timeout: .now() + seconds) == .success else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return result
     }
 }

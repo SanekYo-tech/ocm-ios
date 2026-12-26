@@ -335,7 +335,7 @@ final class AgentEngine {
                     running[sid] = nil
                     lock.unlock()
                     current?.task.cancel()
-                    shell.kill()
+                    shell.cancelAll()
                     store.deleteSession(sid)
                     emit("session.deleted", ["info": s])
                     return (200, true)
@@ -357,7 +357,7 @@ final class AgentEngine {
                     lock.unlock()
                     current?.task.cancel()
                     // The shell command may outlive the task that started it.
-                    shell.kill()
+                    shell.cancelAll()
                     store.setStatus(sid, "idle")
                     emit("session.status", ["sessionID": sid, "status": ["type": "idle"]])
                     emit("session.idle", ["sessionID": sid])
@@ -1154,7 +1154,9 @@ final class AgentEngine {
             // `timeout` is documented in milliseconds; anything outside 5 s…10 min is clamped.
             let milliseconds = (input["timeout"] as? NSNumber)?.doubleValue ?? 90_000
             let seconds = min(600, max(5, milliseconds / 1000))
-            let (code, output) = shell.run(cmd, cwd: workdir, timeout: seconds)
+            // The typed result selects the async overload; the synchronous one would block this thread.
+            let result: ShellResult = await shell.run(cmd, cwd: workdir, timeout: seconds)
+            let (code, output) = (result.code, result.output)
             // What is stored in the session stays bounded even for a chatty command.
             let limit = 32_000
             var text = output.count > limit ? String(output.prefix(limit)) + "\n…[вывод обрезан: показаны первые \(limit) символов]" : output

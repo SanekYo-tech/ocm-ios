@@ -1,94 +1,686 @@
 #import "ShellShim.h"
 #import <ios_system/ios_system.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
-static void OCMSetThreadStreams(FILE *input, FILE *output, FILE *error) {
-    thread_stdin = input;
-    thread_stdout = output;
-    thread_stderr = error;
+// One command's output is kept as its first 64 KB and its last 512 KB; what lies between is dropped.
+static const NSUInteger kOCMHeadBytes = 64 * 1024;
+static const NSUInteger kOCMTailBytes = 512 * 1024;
+// A command that is still running this long after a stop was requested is left to itself.
+static const NSTimeInterval kOCMKillGrace = 10.0;
+// How long a pipe reader may need to see EOF once the command has ended.
+static const int64_t kOCMReaderGrace = 5 * NSEC_PER_SEC;
+static const useconds_t kOCMPollInterval = 20000;
+// How often the idle console thread looks for a stop request left over by a finished command.
+static const int64_t kOCMIdlePollNanos = 100 * NSEC_PER_MSEC;
+
+// MARK: - Capture
+
+/// Bounded, thread-safe output buffer: a head, a tail and a byte count.
+@interface OCMCapture : NSObject
+@property (readonly) NSData *bytes;
+@property (readonly) NSUInteger headLength;
+@property (readonly) unsigned long long totalBytes;
+- (void)addBytes:(const void *)bytes length:(NSUInteger)length;
+@end
+
+@implementation OCMCapture {
+    NSLock *_lock;
+    NSMutableData *_head;
+    NSMutableData *_tail;
+    unsigned long long _total;
 }
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _lock = [[NSLock alloc] init];
+        _head = [[NSMutableData alloc] init];
+        _tail = [[NSMutableData alloc] init];
+    }
+    return self;
+}
+
+- (void)addBytes:(const void *)bytes length:(NSUInteger)length {
+    if (length == 0) return;
+    [_lock lock];
+    _total += length;
+    NSUInteger headRoom = kOCMHeadBytes - _head.length;
+    if (headRoom > 0) {
+        [_head appendBytes:bytes length:MIN(length, headRoom)];
+    }
+    [_tail appendBytes:bytes length:length];
+    if (_tail.length > kOCMTailBytes) {
+        [_tail replaceBytesInRange:NSMakeRange(0, _tail.length - kOCMTailBytes) withBytes:NULL length:0];
+    }
+    [_lock unlock];
+}
+
+- (NSData *)bytes {
+    [_lock lock];
+    NSMutableData *data = [_head mutableCopy];
+    [data appendData:_tail];
+    [_lock unlock];
+    return [data copy];
+}
+
+- (NSUInteger)headLength {
+    [_lock lock];
+    NSUInteger length = _head.length;
+    [_lock unlock];
+    return length;
+}
+
+- (unsigned long long)totalBytes {
+    [_lock lock];
+    unsigned long long total = _total;
+    [_lock unlock];
+    return total;
+}
+
+@end
+
+// MARK: - Pipe reader
+
+/// Drains one end of a pipe on its own thread: everything it reads goes to the capture and to the callback.
+@interface OCMPipeReader : NSObject
+- (instancetype)initWithDescriptor:(int)descriptor
+                           capture:(OCMCapture *)capture
+                             output:(OCMShellOutputBlock)output
+                            isError:(BOOL)isError;
+/// Spawns the thread. On failure the descriptor is closed and the reader is inert.
+- (BOOL)start;
+/// Waits a bounded time for the reader to reach EOF.
+- (void)waitUntilFinished;
+/// Closes the descriptor of a reader that never started.
+- (void)closeDescriptor;
+@end
+
+@interface OCMPipeReader ()
+@property (assign) int descriptor;
+@property (strong) dispatch_semaphore_t finished;
+- (void)deliverBytes:(const void *)bytes length:(NSUInteger)length;
+@end
+
+static void *OCMPipeReaderMain(void *argument) {
+    // The +1 that pthread_create received is released when `reader` goes out of scope.
+    OCMPipeReader *reader = (__bridge_transfer OCMPipeReader *)argument;
+    @autoreleasepool {
+        uint8_t buffer[16384];
+        for (;;) {
+            ssize_t count = read(reader.descriptor, buffer, sizeof(buffer));
+            if (count > 0) {
+                [reader deliverBytes:buffer length:(NSUInteger)count];
+            } else if (count == 0) {
+                break;  // EOF: every write end is closed.
+            } else if (errno != EINTR) {
+                break;
+            }
+        }
+        close(reader.descriptor);
+        reader.descriptor = -1;
+        dispatch_semaphore_signal(reader.finished);
+    }
+    return NULL;
+}
+
+@implementation OCMPipeReader {
+    OCMCapture *_capture;
+    OCMShellOutputBlock _output;
+    BOOL _isError;
+}
+
+- (instancetype)initWithDescriptor:(int)descriptor
+                           capture:(OCMCapture *)capture
+                             output:(OCMShellOutputBlock)output
+                            isError:(BOOL)isError {
+    if ((self = [super init])) {
+        _descriptor = descriptor;
+        _capture = capture;
+        _output = [output copy];
+        _isError = isError;
+        _finished = dispatch_semaphore_create(0);
+    }
+    return self;
+}
+
+- (BOOL)start {
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, OCMPipeReaderMain, (__bridge_retained void *)self) != 0) {
+        close(_descriptor);
+        _descriptor = -1;
+        return NO;
+    }
+    pthread_detach(thread);
+    return YES;
+}
+
+- (void)waitUntilFinished {
+    dispatch_semaphore_wait(_finished, dispatch_time(DISPATCH_TIME_NOW, kOCMReaderGrace));
+}
+
+- (void)closeDescriptor {
+    if (_descriptor >= 0) {
+        close(_descriptor);
+        _descriptor = -1;
+    }
+}
+
+- (void)deliverBytes:(const void *)bytes length:(NSUInteger)length {
+    [_capture addBytes:bytes length:length];
+    if (_output) {
+        _output([NSData dataWithBytes:bytes length:length], _isError);
+    }
+}
+
+@end
+
+// MARK: - Result
+
+@interface OCMShellResult ()
+@property (readonly) int exitCode;
+@property (readonly) NSData *bytes;
+@property (readonly) NSUInteger headLength;
+@property (readonly) unsigned long long totalBytes;
+@property (readonly) BOOL truncated;
+@property (readonly) BOOL killed;
+@property (readonly) BOOL abandoned;
+@property (readonly, nullable) NSString *failure;
+@end
+
+@implementation OCMShellResult
+
+- (instancetype)initWithExitCode:(int)exitCode
+                           bytes:(NSData *)bytes
+                      headLength:(NSUInteger)headLength
+                      totalBytes:(unsigned long long)totalBytes
+                       truncated:(BOOL)truncated
+                           killed:(BOOL)killed
+                        abandoned:(BOOL)abandoned
+                          failure:(NSString *)failure {
+    if ((self = [super init])) {
+        _exitCode = exitCode;
+        _bytes = [bytes copy];
+        _headLength = headLength;
+        _totalBytes = totalBytes;
+        _truncated = truncated;
+        _killed = killed;
+        _abandoned = abandoned;
+        _failure = [failure copy];
+    }
+    return self;
+}
+
+@end
+
+// MARK: - Console thread
+
+static NSMutableArray<dispatch_block_t> *gConsoleQueue;
+static NSLock *gConsoleLock;
+static dispatch_semaphore_t gConsoleWakeUp;
+static dispatch_once_t gConsoleOnce;
+static pthread_t gConsoleThread = 0;
+static NSURL *gRootURL = nil;
+static atomic_int gRunning = 0;
+static atomic_int gKillRequested = 0;
+static atomic_int gStuckPid = 0;
+
+static OCMShellResult *OCMExecuteOnConsole(NSString *command,
+                                           NSString *cwd,
+                                           NSArray<NSArray<NSString *> *> *assignments,
+                                           NSData *stdinBody,
+                                           BOOL (^shouldKill)(void),
+                                           OCMShellOutputBlock output);
+
+static void *OCMConsoleMain(void *argument) {
+    (void)argument;
+    pthread_setname_np("ocm-shell-console");
+    for (;;) {
+        @autoreleasepool {
+            dispatch_block_t block = nil;
+            [gConsoleLock lock];
+            if (gConsoleQueue.count > 0) {
+                block = gConsoleQueue[0];
+                [gConsoleQueue removeObjectAtIndex:0];
+            }
+            [gConsoleLock unlock];
+            if (block) {
+                @autoreleasepool {
+                    block();
+                }
+                continue;
+            }
+            long timedOut = dispatch_semaphore_wait(gConsoleWakeUp, dispatch_time(DISPATCH_TIME_NOW, kOCMIdlePollNanos));
+            // A stop request nobody could act upon expires, so that it cannot hit a later command.
+            if (timedOut != 0 && atomic_load(&gRunning) == 0) {
+                atomic_store(&gKillRequested, 0);
+            }
+        }
+    }
+    return NULL;
+}
+
+static void OCMSetupConsole(void) {
+    dispatch_once(&gConsoleOnce, ^{
+        gConsoleLock = [[NSLock alloc] init];
+        gConsoleQueue = [[NSMutableArray alloc] init];
+        gConsoleWakeUp = dispatch_semaphore_create(0);
+    });
+}
+
+/// `NO` when the console thread could not be started; the shell is unusable then, but nothing waits.
+static BOOL OCMEnsureConsoleThread(void) {
+    OCMSetupConsole();
+    [gConsoleLock lock];
+    BOOL ready = (gConsoleThread != 0);
+    if (!ready) {
+        pthread_t thread = 0;
+        if (pthread_create(&thread, NULL, OCMConsoleMain, NULL) == 0) {
+            gConsoleThread = thread;
+            ready = YES;
+        }
+    }
+    [gConsoleLock unlock];
+    return ready;
+}
+
+void OCMShellRunSync(dispatch_block_t block) {
+    if (!OCMEnsureConsoleThread()) return;
+    if (pthread_equal(pthread_self(), gConsoleThread) != 0) {
+        block();
+        return;
+    }
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [gConsoleLock lock];
+    [gConsoleQueue addObject:^{
+        @autoreleasepool {
+            block();
+            dispatch_semaphore_signal(done);
+        }
+    }];
+    dispatch_semaphore_signal(gConsoleWakeUp);
+    [gConsoleLock unlock];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+}
+
+// MARK: - Environment
 
 void OCMShellInit(NSString *root) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        OCMEnsureConsoleThread();
+        OCMShellRunSync(^{
+            @autoreleasepool {
+                initializeEnvironment();
+                joinMainThread = false;
+                sideLoading = true;
+
+                NSURL *rootURL = [NSURL fileURLWithPath:root isDirectory:YES];
+                gRootURL = rootURL;
+                ios_setMiniRootURL(rootURL);
+                ios_setMiniRoot(root);
+                ios_setDirectoryURL(rootURL);
+
+                ios_setenv("HOME", root.UTF8String, 1);
+                ios_setenv("PWD", root.UTF8String, 1);
+                ios_setenv("TMPDIR", NSTemporaryDirectory().UTF8String, 1);
+                NSString *path = [NSString stringWithFormat:@"%@/bin:/usr/local/bin:/usr/bin:/bin", root];
+                ios_setenv("PATH", path.UTF8String, 1);
+                ios_setenv("LANG", "C.UTF-8", 1);
+                ios_setenv("TERM", "xterm-256color", 1);
+                // The command list is loaded lazily; do it now, while only this thread runs.
+                (void)ios_executable("ls");
+            }
+        });
+    });
+}
+
+NSDictionary<NSString *, NSString *> *OCMShellEnvironment(void) {
+    __block NSDictionary<NSString *, NSString *> *table = nil;
+    OCMShellRunSync(^{
+        NSMutableDictionary<NSString *, NSString *> *result = [NSMutableDictionary dictionary];
+        for (NSString *entry in environmentAsArray()) {
+            NSRange equals = [entry rangeOfString:@"="];
+            if (equals.location == NSNotFound || equals.location == 0) continue;
+            result[[entry substringToIndex:equals.location]] = [entry substringFromIndex:equals.location + 1];
+        }
+        table = [result copy];
+    });
+    return table ?: @{};
+}
+
+void OCMShellSetEnvironmentValue(NSString *name, NSString *value) {
+    OCMShellRunSync(^{
+        ios_setenv(name.UTF8String ?: "", value.UTF8String ?: "", 1);
+    });
+}
+
+void OCMShellUnsetEnvironmentValue(NSString *name) {
+    OCMShellRunSync(^{
+        ios_unsetenv(name.UTF8String ?: "");
+    });
+}
+
+// MARK: - Command availability
+
+// `ios_executable` answers for every name in the command plists, whether or not the framework that
+// implements it was embedded. The plists name that framework for each command, so the bundle is checked.
+// Commands ios_system implements itself ("SELF") are not in this table.
+static NSDictionary<NSString *, NSString *> *gCommandBinaries;
+// Every name of both plists, "SELF" commands included.
+static NSSet<NSString *> *gKnownCommands;
+static dispatch_once_t gCommandListOnce;
+
+// Known to fail on this device although the framework it is listed under is embedded.
+static BOOL OCMBrokenCommand(NSString *command) {
+    return [command isEqualToString:@"say"];
+}
+
+static void OCMEnsureCommandList(void) {
+    dispatch_once(&gCommandListOnce, ^{
+        NSMutableDictionary<NSString *, NSString *> *binaries = [NSMutableDictionary dictionary];
+        NSMutableSet<NSString *> *known = [NSMutableSet set];
+        NSBundle *bundle = [NSBundle mainBundle];
+        for (NSString *name in @[@"commandDictionary", @"extraCommandsDictionary"]) {
+            NSURL *url = [bundle URLForResource:name withExtension:@"plist"];
+            NSData *data = url ? [NSData dataWithContentsOfURL:url options:0 error:NULL] : nil;
+            id plist = data ? [NSPropertyListSerialization propertyListWithData:data
+                                                                        options:NSPropertyListImmutable
+                                                                         format:NULL
+                                                                          error:NULL] : nil;
+            if (![plist isKindOfClass:[NSDictionary class]]) continue;
+            [(NSDictionary *)plist enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, BOOL *stop) {
+                NSString *binary = nil;
+                if ([value isKindOfClass:[NSArray class]] && [(NSArray *)value count] > 0) {
+                    binary = [(NSArray *)value firstObject];
+                } else if ([value isKindOfClass:[NSDictionary class]]) {
+                    binary = [(NSDictionary *)value objectForKey:@"bin"];
+                }
+                [known addObject:key];
+                if ([binary isKindOfClass:[NSString class]] && binary.length > 0 && ![binary isEqualToString:@"SELF"]) {
+                    binaries[key] = binary;
+                }
+            }];
+        }
+        gCommandBinaries = [binaries copy];
+        gKnownCommands = [known copy];
+    });
+}
+
+OCMShellCommandAvailability OCMShellHasCommand(NSString *command) {
+    if (command.length == 0) return OCMShellCommandMissing;
+    if (ios_executable(command.UTF8String) == 0) return OCMShellCommandMissing;
+    if (OCMBrokenCommand(command)) return OCMShellCommandUnavailable;
+    OCMEnsureCommandList();
+    NSString *binary = gCommandBinaries[command];
+    if (binary.length == 0) return OCMShellCommandAvailable;
+    NSString *path = [[NSBundle mainBundle].privateFrameworksPath stringByAppendingPathComponent:binary];
+    return [[NSFileManager defaultManager] fileExistsAtPath:path] ? OCMShellCommandAvailable
+                                                                  : OCMShellCommandUnavailable;
+}
+
+NSArray<NSString *> *OCMShellAvailableCommands(void) {
+    OCMEnsureCommandList();
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSString *name in gKnownCommands) {
+        if (OCMShellHasCommand(name) == OCMShellCommandAvailable) {
+            [names addObject:name];
+        }
+    }
+    return [names sortedArrayUsingSelector:@selector(compare:)];
+}
+
+// MARK: - Running a command
+
+static OCMShellResult *OCMExecuteOnConsole(NSString *command,
+                                           NSString *cwd,
+                                           NSArray<NSArray<NSString *> *> *assignments,
+                                           NSData *stdinBody,
+                                           BOOL (^shouldKill)(void),
+                                           OCMShellOutputBlock output) {
     @autoreleasepool {
-        initializeEnvironment();
-        joinMainThread = true;
-        sideLoading = true;
+        // Everything is declared up front: `goto cleanup` must not skip an initialisation.
+        FILE *input = NULL;
+        FILE *outputStream = NULL;
+        FILE *errorStream = NULL;
+        int outputPipe[2] = {-1, -1};
+        int errorPipe[2] = {-1, -1};
+        OCMCapture *capture = [[OCMCapture alloc] init];
+        OCMPipeReader *outputReader = nil;
+        OCMPipeReader *errorReader = nil;
+        NSString *failure = nil;
+        NSDate *killStartedAt = nil;
+        int exitCode = 0;
+        int systemResult = 0;
+        int pid = 0;
+        BOOL outputStarted = NO;
+        BOOL errorStarted = NO;
+        BOOL killed = NO;
+        BOOL abandoned = NO;
 
-        NSURL *rootURL = [NSURL fileURLWithPath:root isDirectory:YES];
-        ios_setMiniRootURL(rootURL);
-        ios_setMiniRoot(root);
-        ios_setDirectoryURL(rootURL);
+        atomic_store(&gRunning, 1);
 
-        ios_setenv("HOME", root.UTF8String, 1);
-        ios_setenv("PWD", root.UTF8String, 1);
-        ios_setenv("TMPDIR", NSTemporaryDirectory().UTF8String, 1);
-        NSString *path = [NSString stringWithFormat:@"%@/bin:/usr/local/bin:/usr/bin:/bin", root];
-        ios_setenv("PATH", path.UTF8String, 1);
-        ios_setenv("LANG", "C.UTF-8", 1);
-        ios_setenv("TERM", "xterm-256color", 1);
+        if (command.length == 0) goto cleanup;
+
+        // A command that ignored an earlier stop still occupies ios_system. Its pid reads as -1
+        // while it has not started yet, which can no longer happen once it was given up on.
+        int stuckPid = atomic_load(&gStuckPid);
+        if (stuckPid != 0) {
+            pthread_t stuckThread = ios_getThreadId(stuckPid);
+            if (stuckThread == 0 || stuckThread == (pthread_t)-1) {
+                atomic_store(&gStuckPid, 0);
+            } else {
+                failure = @"shell: the previous command is still terminating\n";
+                exitCode = 125;
+                goto cleanup;
+            }
+        }
+
+        // Stopped before it began: never start it.
+        BOOL stopPending = (atomic_load(&gKillRequested) != 0) || (shouldKill != nil && shouldKill());
+        if (stopPending) {
+            atomic_store(&gKillRequested, 0);
+            killed = YES;
+            exitCode = 130;
+            goto cleanup;
+        }
+
+        if (pipe(outputPipe) != 0) {
+            failure = @"shell: cannot create the output stream\n";
+            exitCode = 1;
+            goto cleanup;
+        }
+        if (pipe(errorPipe) != 0) {
+            close(outputPipe[0]);
+            close(outputPipe[1]);
+            failure = @"shell: cannot create the output stream\n";
+            exitCode = 1;
+            goto cleanup;
+        }
+        outputStream = fdopen(outputPipe[1], "w");
+        errorStream = fdopen(errorPipe[1], "w");
+        if (outputStream == NULL || errorStream == NULL) {
+            if (outputStream == NULL) close(outputPipe[1]);
+            if (errorStream == NULL) close(errorPipe[1]);
+            close(outputPipe[0]);
+            close(errorPipe[0]);
+            failure = @"shell: cannot create the output stream\n";
+            exitCode = 1;
+            goto cleanup;
+        }
+        outputReader = [[OCMPipeReader alloc] initWithDescriptor:outputPipe[0] capture:capture output:output isError:NO];
+        errorReader = [[OCMPipeReader alloc] initWithDescriptor:errorPipe[0] capture:capture output:output isError:YES];
+        outputStarted = [outputReader start];
+        errorStarted = [errorReader start];
+        if (!outputStarted || !errorStarted) {
+            failure = @"shell: cannot start reading the command output\n";
+            exitCode = 1;
+            goto cleanup;
+        }
+
+        if (stdinBody != nil) {
+            input = tmpfile();
+            if (input == NULL) {
+                failure = @"shell: cannot create the input stream\n";
+                exitCode = 1;
+                goto cleanup;
+            }
+            if (stdinBody.length > 0) {
+                fwrite(stdinBody.bytes, 1, stdinBody.length, input);
+            }
+            rewind(input);
+        }
+
+        // The fork records the current directory; ios_system returns the process to it when the
+        // command ends. The command itself is moved to its own directory afterwards.
+        if (gRootURL == nil) {
+            failure = @"shell: the console is not initialized\n";
+            exitCode = 1;
+            goto cleanup;
+        }
+        ios_setDirectoryURL(gRootURL);
+        pid = ios_fork();
+        if (pid <= 0) {
+            failure = @"shell: cannot start the command\n";
+            exitCode = 1;
+            goto cleanup;
+        }
+        ios_setDirectoryURL([NSURL fileURLWithPath:cwd isDirectory:YES]);
+        ios_setenv("PWD", cwd.UTF8String ?: "", 1);
+        for (NSArray<NSString *> *pair in assignments) {
+            if (pair.count == 2) {
+                ios_setenv(pair[0].UTF8String ?: "", pair[1].UTF8String ?: "", 1);
+            }
+        }
+
+        // ios_system copies the session streams into the thread-local ones only while those are NULL,
+        // so both are set for every command and cleared again below.
+        ios_setStreams(input, outputStream, errorStream);
+        thread_stdin = input;
+        thread_stdout = outputStream;
+        thread_stderr = errorStream;
+
+        systemResult = ios_system(command.UTF8String ?: "");
+
+        // `joinMainThread` is off: ios_system returns at once. The command is the thread registered
+        // for the forked pid; a pipe registers the stage it started as the session's last thread.
+        // Both are watched here, on the thread that owns the session, which is the only one
+        // `ios_kill` can act from.
+        for (;;) {
+            pthread_t lastThread = ios_getLastThreadId();
+            if (ios_getThreadId(pid) == 0 && lastThread == 0) break;
+            BOOL wantsKill = (atomic_load(&gKillRequested) != 0) || (shouldKill != nil && shouldKill());
+            if (wantsKill) {
+                if (killStartedAt == nil) killStartedAt = [NSDate date];
+                ios_kill();
+                if (lastThread != 0) pthread_cancel(lastThread);
+                atomic_store(&gKillRequested, 0);
+            }
+            if (killStartedAt != nil && -[killStartedAt timeIntervalSinceNow] > kOCMKillGrace) {
+                abandoned = YES;
+                break;
+            }
+            usleep(kOCMPollInterval);
+        }
+
+        if (killStartedAt != nil) killed = YES;
+        if (abandoned) {
+            if (ios_getThreadId(pid) == (pthread_t)-1) {
+                // It never started, so nothing will release the pid or the lock ios_fork left held:
+                // give both back, or the next command would wait for them forever. Nothing is left
+                // running either, so the pipes are closed as usual.
+                ios_storeThreadId(pthread_self());
+                ios_releaseThreadId(pid);
+                abandoned = NO;
+                exitCode = 130;
+            } else {
+                atomic_store(&gStuckPid, pid);
+            }
+        } else {
+            // The command's cleanup restores the environment and the directory a moment after its
+            // thread is released; wait for that so nothing here lands in the wrong table.
+            int spins = 0;
+            while (ios_currentPid() == pid && spins < 2000) {
+                usleep(1000);
+                spins++;
+            }
+            int status = ios_getCommandStatus();
+            // A command that was stopped reports 0.
+            exitCode = killed ? 130 : (status != 0 ? status : systemResult);
+        }
+
+    cleanup:
+        thread_stdin = NULL;
+        thread_stdout = NULL;
+        thread_stderr = NULL;
+        ios_setStreams(NULL, NULL, NULL);
+
+        if (abandoned) {
+            // The command may still write into the pipes: leave the streams and the readers to it.
+            outputStream = NULL;
+            errorStream = NULL;
+            input = NULL;
+            outputReader = nil;
+            errorReader = nil;
+        }
+        if (outputStream != NULL) fclose(outputStream);
+        if (errorStream != NULL) fclose(errorStream);
+        if (input != NULL) fclose(input);
+        if (outputReader != nil) {
+            if (outputStarted) {
+                [outputReader waitUntilFinished];
+            } else {
+                [outputReader closeDescriptor];
+            }
+        }
+        if (errorReader != nil) {
+            if (errorStarted) {
+                [errorReader waitUntilFinished];
+            } else {
+                [errorReader closeDescriptor];
+            }
+        }
+
+        atomic_store(&gRunning, 0);
+        return [[OCMShellResult alloc] initWithExitCode:exitCode
+                                                  bytes:capture.bytes
+                                             headLength:capture.headLength
+                                             totalBytes:capture.totalBytes
+                                              truncated:(capture.totalBytes > capture.bytes.length)
+                                                  killed:killed
+                                               abandoned:abandoned
+                                                failure:failure];
     }
 }
 
-BOOL OCMShellHasCommand(NSString *command) {
-    return ios_executable(command.UTF8String) != 0;
-}
-
-static NSString *OCMReadStream(FILE *stream) {
-    if (!stream) return @"";
-    fflush(stream);
-    long size = ftell(stream);
-    if (size <= 0) return @"";
-    rewind(stream);
-    const long cap = 600 * 1024;
-    long toRead = MIN(size, cap);
-    char *buf = malloc((size_t)toRead + 1);
-    if (!buf) return @"";
-    size_t got = fread(buf, 1, (size_t)toRead, stream);
-    buf[got] = 0;
-    NSString *s = [[NSString alloc] initWithBytes:buf length:got encoding:NSUTF8StringEncoding];
-    if (!s) s = [[NSString alloc] initWithBytes:buf length:got encoding:NSISOLatin1StringEncoding];
-    free(buf);
-    if (size > cap) s = [s stringByAppendingString:@"\n…[вывод обрезан]"];
-    return s ?: @"";
-}
-
-NSString *OCMRunCommand(NSString *command, NSString *cwd, int *exitCode) {
-    @autoreleasepool {
-        if (command.length == 0) { if (exitCode) *exitCode = 0; return @""; }
-        FILE *out = tmpfile();
-        FILE *err = tmpfile();
-        if (!out || !err) {
-            if (out) fclose(out);
-            if (err) fclose(err);
-            if (exitCode) *exitCode = 1;
-            return @"shell: cannot create output stream\n";
-        }
-
-        if (cwd.length > 0) {
-            NSURL *cwdURL = [NSURL fileURLWithPath:cwd isDirectory:YES];
-            ios_setDirectoryURL(cwdURL);
-        }
-        ios_setStreams(NULL, out, err);
-        OCMSetThreadStreams(NULL, out, err);
-
-        int result = ios_system(command.UTF8String);
-        int status = ios_getCommandStatus();
-        if (result == 0 && status != 0) result = status;
-
-        NSString *stdoutText = OCMReadStream(out);
-        NSString *stderrText = OCMReadStream(err);
-        fclose(out);
-        fclose(err);
-
-        NSString *combined = stdoutText;
-        if (stderrText.length > 0) {
-            if (combined.length > 0 && ![combined hasSuffix:@"\n"]) combined = [combined stringByAppendingString:@"\n"];
-            combined = [combined stringByAppendingString:stderrText];
-        }
-        if (exitCode) *exitCode = result;
-        return combined;
-    }
+OCMShellResult *OCMRunCommand(NSString *command,
+                              NSString *cwd,
+                              NSArray<NSArray<NSString *> *> *assignments,
+                              NSData *stdinBody,
+                              BOOL (^shouldKill)(void),
+                              OCMShellOutputBlock output) {
+    __block OCMShellResult *result = nil;
+    OCMShellRunSync(^{
+        result = OCMExecuteOnConsole(command ?: @"", cwd ?: @"", assignments ?: @[], stdinBody, shouldKill, output);
+    });
+    return result ?: [[OCMShellResult alloc] initWithExitCode:1
+                                                        bytes:[NSData data]
+                                                   headLength:0
+                                                   totalBytes:0
+                                                    truncated:NO
+                                                        killed:NO
+                                                     abandoned:NO
+                                                      failure:@"shell: the console thread is unavailable\n"];
 }
 
 void OCMShellKill(void) {
-    ios_kill();
+    atomic_store(&gKillRequested, 1);
+}
+
+BOOL OCMShellIsRunning(void) {
+    return atomic_load(&gRunning) != 0;
 }
