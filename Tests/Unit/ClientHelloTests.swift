@@ -38,25 +38,32 @@ final class ClientHelloTests: XCTestCase {
         let port: UInt16
 
         init() throws {
-            server = socket(AF_INET, SOCK_STREAM, 0)
-            guard server >= 0 else { throw NSError(domain: NSURLErrorDomain, code: Int(errno)) }
+            // Locals only: a closure that names a property would capture `self` before
+            // every property is set.
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { throw NSError(domain: NSURLErrorDomain, code: Int(errno)) }
             var address = sockaddr_in()
             address.sin_family = sa_family_t(AF_INET)
             address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
             address.sin_addr.s_addr = inet_addr("127.0.0.1")
             let size = socklen_t(MemoryLayout<sockaddr_in>.size)
             let bound = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, size) }
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, size) }
             }
-            guard bound == 0, listen(server, 1) == 0 else {
-                close(server)
+            guard bound == 0, listen(fd, 1) == 0 else {
+                close(fd)
                 throw NSError(domain: NSURLErrorDomain, code: Int(errno))
             }
             var name = sockaddr_in()
-            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-            withUnsafeMutablePointer(to: &name) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(server, $0, &length) }
+            var length = size
+            let named = withUnsafeMutablePointer(to: &name) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
             }
+            guard named == 0 else {
+                close(fd)
+                throw NSError(domain: NSURLErrorDomain, code: Int(errno))
+            }
+            server = fd
             port = UInt16(bigEndian: name.sin_port)
         }
 

@@ -545,16 +545,21 @@ final class ZenClient {
                                        free: priceIn == 0 && priceOut == 0, tools: tools, reasoning: reasoning))
             }
             guard !parsed.isEmpty else { return false }
-            lock.lock()
-            defer { lock.unlock() }
-            // The catalog is the list, as it is for the official client: a model the gateway
-            // stopped serving is not kept selectable.
-            catalog = parsed
+            replaceCatalog(parsed)
             return true
         } catch {
             // offline: fallback list stays
             return false
         }
+    }
+
+    /// The catalog is the list, as it is for the official client: a model the gateway
+    /// stopped serving is not kept selectable. Synchronous, so the lock is never held
+    /// across an `await`.
+    private func replaceCatalog(_ parsed: [ZenModel]) {
+        lock.lock()
+        defer { lock.unlock() }
+        catalog = parsed
     }
 
     /// Whether the catalog entry says the model is served over Chat Completions at the

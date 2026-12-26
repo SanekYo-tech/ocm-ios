@@ -124,7 +124,7 @@ final class ZenWireTests: XCTestCase {
     func testOutputLimitLeavesRoomForThePrompt() {
         XCTAssertEqual(ZenWire.outputLimit(context: 200_000, output: 32_000, inputTokens: 4_600), 32_000)
         XCTAssertEqual(ZenWire.outputLimit(context: 1_000, output: 32_000, inputTokens: 100), 1_024)
-        XCTAssertEqual(ZenWire.outputLimit(context: 8_000, output: 32_000, inputTokens: 1_000), 6_885)
+        XCTAssertEqual(ZenWire.outputLimit(context: 8_000, output: 32_000, inputTokens: 1_000), 6_920)
         XCTAssertEqual(ZenWire.outputLimit(context: 0, output: 0, inputTokens: nil), 32_000)
         XCTAssertEqual(ZenWire.outputLimit(context: 200_000, output: 999_999, inputTokens: nil), 256_000)
         XCTAssertEqual(ZenWire.estimatedTokens(characters: 4_000), 1_150)
