@@ -602,13 +602,13 @@ final class ZenClient {
         return ZenError(status: status,
                         message: message,
                         body: String(decoding: body.prefix(32_000), as: UTF8.self),
-                        retryAfter: Self.retryAfter(headers["retry-after"], milliseconds: headers["retry-after-ms"]),
+                        retryAfter: Self.parseRetryAfter(headers["retry-after"], milliseconds: headers["retry-after-ms"]),
                         shouldRetry: hint == "true" ? true : hint == "false" ? false : nil)
     }
 
     /// `retryAfterMs` of the official client: `retry-after-ms` first, then `retry-after` as
     /// a number of seconds or as an HTTP date.
-    static func retryAfter(_ header: String?, milliseconds: String? = nil) -> TimeInterval? {
+    static func parseRetryAfter(_ header: String?, milliseconds: String? = nil) -> TimeInterval? {
         if let raw = milliseconds?.trimmingCharacters(in: .whitespaces), let ms = Double(raw) {
             return max(0, ms / 1000)
         }

@@ -172,17 +172,17 @@ final class ZenWireTests: XCTestCase {
     }
 
     func testRetryAfterIsReadFromEitherHeader() {
-        XCTAssertEqual(ZenError.retryAfter("30"), 30)
-        XCTAssertEqual(ZenError.retryAfter("1500", milliseconds: "2000"), 2)
-        XCTAssertEqual(ZenError.retryAfter("-5"), 0)
-        XCTAssertNil(ZenError.retryAfter(nil))
-        XCTAssertNil(ZenError.retryAfter("soon"))
+        XCTAssertEqual(ZenError.parseRetryAfter("30"), 30)
+        XCTAssertEqual(ZenError.parseRetryAfter("1500", milliseconds: "2000"), 2)
+        XCTAssertEqual(ZenError.parseRetryAfter("-5"), 0)
+        XCTAssertNil(ZenError.parseRetryAfter(nil))
+        XCTAssertNil(ZenError.parseRetryAfter("soon"))
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "GMT")
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
         let date = formatter.string(from: Date().addingTimeInterval(120))
-        let seconds = ZenError.retryAfter(date) ?? 0
+        let seconds = ZenError.parseRetryAfter(date) ?? 0
         XCTAssertTrue(seconds > 100 && seconds <= 120, "an HTTP date two minutes ahead read as \(seconds) s")
     }
 
@@ -325,7 +325,7 @@ final class ZenWireTests: XCTestCase {
     /// answer is the app's doing.
     func testTheGatewayAnswersTheAppsOwnRequest() async throws {
         try NetworkGate.require()
-        let probes = await within(60, "gateway probe") { await ZenClient.shared.probeGateway() }
+        let probes = try await within(60, "gateway probe") { await ZenClient.shared.probeGateway() }
         let probe = try XCTUnwrap(probes.first, "no gateway was asked")
         let answer = probe.report
         NSLog("[zen test] gateway probe: HTTP %d, transport error: %@, refusal: %@, report: %@",
