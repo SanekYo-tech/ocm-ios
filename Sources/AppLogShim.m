@@ -133,7 +133,7 @@ static void OCMAppLogLaunch(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         Class reporter = NSClassFromString(@"CrashReporter");
         SEL start = NSSelectorFromString(@"start");
-        if (reporter && start && class_respondsToMethod(object_getClass(reporter), start)) {
+        if (reporter && start && class_respondsToSelector(object_getClass(reporter), start)) {
             ((void (*)(id, SEL))objc_msgSend)(reporter, start);
         }
     });
