@@ -89,15 +89,19 @@ jobs:
           run_client run --standalone --archived --format json -m opencode/big-pickle "ping" | tail -n 1
           sleep 2
           kill "$server" 2>/dev/null || true
-          # The first captured chat request, as one file the app's tests are held against.
-          python3 - "$W/out/capture-http.jsonl" "$W/out/official-request.json" <<'PY'
+          # The captured chat requests, one file each: the agent turn itself (prompt and tools)
+          # and the session title (a small request without tools). The app's tests are held
+          # against the first.
+          python3 - "$W/out/capture-http.jsonl" "$W/out" <<'PY'
           import json, sys
           for line in open(sys.argv[1], encoding="utf-8"):
-            entry = json.loads(line)
-            if entry.get("kind") == "request" and entry["line"].startswith("POST"):
-                json.dump({"line": entry["line"], "headers": entry["headers"], "body": entry["body"]},
-                          open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-                break
+              entry = json.loads(line)
+              if entry.get("kind") != "request" or not entry["line"].startswith("POST"):
+                  continue
+              body = json.loads(entry["body"])
+              name = "official-request.json" if body.get("tools") else "official-title-request.json"
+              json.dump({"line": entry["line"], "headers": entry["headers"], "body": entry["body"]},
+                        open(sys.argv[2] + "/" + name, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
           PY
           ls -la "$W/out"
 
@@ -128,6 +132,9 @@ jobs:
           python3 scripts/zen_probe/clienthello_dump.py "$RUNNER_TEMP/probe/out/capture-tls.jsonl"
 
       - name: The official client itself, against the gateway
+        # Without a title of its own the client first asks for one: a small request with no
+        # tools and no agent prompt, over the client's own TLS. What that request got is the
+        # answer to whether the gateway judges the body or the handshake.
         run: |
           set -u
           W="$RUNNER_TEMP/probe"
@@ -135,14 +142,22 @@ jobs:
           (cd "$W/wd" && env -i HOME="$W/home" PATH="$PATH" \
             XDG_DATA_HOME="$W/xdg-data" XDG_STATE_HOME="$W/xdg-state" XDG_CACHE_HOME="$W/xdg-cache" \
             XDG_CONFIG_HOME="$W/cfg" OPENCODE_CONFIG_DIR="$W/cfg" OPENCODE_DISABLE_AUTOUPDATE=1 \
-            "$RUNNER_TEMP/opencode-bin/opencode" run --standalone --archived --format json \
-            -m opencode/big-pickle "Reply with the single word: pong" 2>&1 || true) | tail -n 4
+            "$RUNNER_TEMP/opencode-bin/opencode" run --standalone --archived --format json --print-logs --log-level debug \
+            -m opencode/big-pickle "Reply with the single word: pong" 2>&1 || true) > "$W/out/real-run.log"
+          echo "answer events:"
+          grep -E '"type":"(error|text)"' "$W/out/real-run.log" | cut -c1-600 | tail -n 4
+          echo "what the log says about the title request and about any refusal:"
+          grep -i -E 'title|429|free.?usage|FreeUsage|limit reached' "$W/out/real-run.log" | cut -c1-400 | head -n 30 || true
+          echo "HTTP statuses the client logged:"
+          grep -o -E 'status[=": ]+[0-9]{3}' "$W/out/real-run.log" | sort | uniq -c || true
 
-      - name: The captured request over Python's TLS stack
+      - name: The captured requests over Python's TLS stack
         run: |
           set -u
           sleep 2
           python3 scripts/zen_probe/probe.py replay "$RUNNER_TEMP/probe/out/official-request.json"
+          sleep 2
+          python3 scripts/zen_probe/probe.py replay "$RUNNER_TEMP/probe/out/official-title-request.json"
 
       - name: Keep the captures
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
