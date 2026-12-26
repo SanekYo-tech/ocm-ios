@@ -77,6 +77,14 @@ public enum OutputPolicy {
         "[команда прервана]"
     }
 
+    /// A command that ignored the stop for the whole grace period. It was left running on
+    /// its own, cut off from the terminal, and the console moved on; its output is no longer
+    /// shown. Said in place of the killed and timeout notices, which would promise a stop
+    /// that did not happen.
+    public static func abandonedNotice() -> String {
+        "[команда не остановилась и продолжает работать в фоне, её вывод больше не показывается]"
+    }
+
     /// Shortens `text` to at most `limit` characters by dropping its middle and
     /// inserting `marker` there. Nothing changes when it already fits.
     public static func truncateMiddle(_ text: String, limit: Int, marker: String) -> String {

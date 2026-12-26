@@ -425,7 +425,9 @@ struct NativeTerminalView: View {
     /// last command and the exit status are printed here.
     private func show(_ result: ShellResult) {
         var text = ""
-        if result.killed {
+        if result.abandoned {
+            text += OutputPolicy.abandonedNotice() + "\n"
+        } else if result.killed {
             text += OutputPolicy.killedNotice() + "\n"
         } else if result.timedOut {
             text += OutputPolicy.timeoutNotice() + "\n"

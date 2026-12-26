@@ -15,6 +15,9 @@ struct ShellResult: Sendable, Equatable {
     var cwd: String
     var timedOut: Bool
     var killed: Bool
+    /// A command ignored the stop and was left running on its own, cut off from the terminal.
+    /// The status is still 130 or 124, but the notice says what really happened.
+    var abandoned: Bool = false
 }
 
 // MARK: - Activity
@@ -213,6 +216,7 @@ final class ShellRunner: @unchecked Sendable {
         }
 
         var text = output.finish()
+        let abandoned = job.hadAbandonedCommand
         var timedOut = false
         var killed = false
         switch job.interruption {
@@ -227,9 +231,16 @@ final class ShellRunner: @unchecked Sendable {
             if code == ExitStatus.timeout && job.state.isTimedOut { timedOut = true }
             if code == ExitStatus.killed && job.state.isCancelled { killed = true }
         }
-        if timedOut { text = ShellRunner.append(OutputPolicy.timeoutNotice(), to: text) }
-        if killed { text = ShellRunner.append(OutputPolicy.killedNotice(), to: text) }
-        return ShellResult(code: code, output: text, cwd: context.cwd.path, timedOut: timedOut, killed: killed)
+        if abandoned {
+            // The stop was asked for and never happened: this notice replaces the ones that
+            // would claim it did.
+            text = ShellRunner.append(OutputPolicy.abandonedNotice(), to: text)
+        } else {
+            if timedOut { text = ShellRunner.append(OutputPolicy.timeoutNotice(), to: text) }
+            if killed { text = ShellRunner.append(OutputPolicy.killedNotice(), to: text) }
+        }
+        return ShellResult(code: code, output: text, cwd: context.cwd.path, timedOut: timedOut, killed: killed,
+                           abandoned: abandoned)
     }
 
     private static func append(_ notice: String, to text: String) -> String {
@@ -314,6 +325,17 @@ final class ShellRunner: @unchecked Sendable {
         }
         if !plumbing, name == "which" {
             return runWhich(command, context: context, output: output)
+        }
+        // `tail -f FILE` waits for a file to change, which cannot be interrupted in a program
+        // of its own: followed here instead, where Stop and the deadline reach it.
+        if !plumbing, name == "tail" {
+            let argv = ShellRunner.withAssignments(command, context: &context) { context in
+                ShellRunner.rebasingPaths(context.arguments(command.textWithoutAssignments, expandTilde: true),
+                                          workspacePath: context.workspace.path)
+            }
+            if let follow = TailFollow.parse(argv) {
+                return runTailFollow(follow, context: context, job: job, output: output)
+            }
         }
         // `sh`, `bash`, `dash` and `zsh` run their script on this shell. ios_system would hand
         // it to `dash`, which is not embedded; here the commands are the same ones either way.
@@ -575,6 +597,82 @@ final class ShellRunner: @unchecked Sendable {
         return missing == 0 ? ExitStatus.ok : ExitStatus.general
     }
 
+    // MARK: tail -f
+
+    /// The last lines of the file, then whatever is appended to it, until the job is stopped.
+    /// The file is looked at every quarter of a second: that is the longest a stop takes.
+    private func runTailFollow(_ follow: TailFollow, context: ShellContext, job: ShellJob,
+                               output: JobOutput) -> Int32 {
+        let spelled = follow.file.hasPrefix("/") ? follow.file : context.cwd.path + "/" + follow.file
+        guard let url = AgentPaths.resolve(spelled) else {
+            output.print("tail: \(follow.file): No such file or directory\n")
+            return ExitStatus.notFound
+        }
+        let path = url.path
+        var descriptor = open(path, O_RDONLY)
+        if descriptor < 0 {
+            output.print("tail: \(follow.file): \(String(cString: strerror(errno)))\n")
+            return ExitStatus.general
+        }
+        defer { if descriptor >= 0 { close(descriptor) } }
+
+        var offset: off_t = 0
+        if let data = FileManager.default.contents(atPath: path) {
+            var lines = data.split(separator: 0x0A, omittingEmptySubsequences: false)
+            let endsWithNewline = data.last == 0x0A
+            if endsWithNewline, let last = lines.last, last.isEmpty { lines.removeLast() }
+            if lines.count > follow.lines { lines.removeFirst(lines.count - follow.lines) }
+            if !lines.isEmpty {
+                var shown = lines.joined(separator: [0x0A])
+                if endsWithNewline { shown.append(0x0A) }
+                output.print(OutputPolicy.decode(shown))
+            }
+            offset = off_t(data.count)
+        }
+
+        var pending: [UInt8] = []
+        while true {
+            if job.state.isCancelled { return ExitStatus.killed }
+            if job.state.isTimedOut { return ExitStatus.timeout }
+            // Gone, or given up above: wait for the file to come back and start over.
+            if descriptor < 0 {
+                descriptor = open(path, O_RDONLY)
+                offset = 0
+                if descriptor < 0 { Thread.sleep(forTimeInterval: 0.25); continue }
+            }
+            var opened = stat()
+            var current = stat()
+            if fstat(descriptor, &opened) == 0, stat(path, &current) == 0,
+               opened.st_ino != current.st_ino || current.st_size < offset {
+                // Replaced or truncated: read it again from the start, as `tail -F` does.
+                close(descriptor)
+                descriptor = -1
+                continue
+            }
+            let size = lseek(descriptor, 0, SEEK_END)
+            if size > offset {
+                lseek(descriptor, offset, SEEK_SET)
+                let capacity = Int(min(size - offset, 256 * 1024))
+                var buffer = [UInt8](repeating: 0, count: capacity)
+                let count = read(descriptor, &buffer, capacity)
+                if count > 0 {
+                    offset += off_t(count)
+                    pending.append(contentsOf: buffer[..<count])
+                    // Whole lines only: a character can be cut in two between two reads.
+                    if let last = pending.lastIndex(of: 0x0A) {
+                        output.print(OutputPolicy.decode(Array(pending[...last])))
+                        pending.removeSubrange(...last)
+                    }
+                } else if count < 0, errno != EINTR {
+                    break
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        if !pending.isEmpty { output.print(OutputPolicy.decode(pending) + "\n") }
+        return ExitStatus.general
+    }
+
     // MARK: shell scripts
 
     /// Why a shell script cannot be combined with a pipe or a redirect, and what to do instead.
@@ -695,6 +793,7 @@ final class ShellRunner: @unchecked Sendable {
                                    { job.wantsKill() },
                                    { data, _ in stream.feed(data) })
         job.setExecutorActive(false)
+        if result.abandoned { job.noteAbandoned() }
         if result.killed { return ExitStatus.killed }
         if let failure = result.failure {
             output.print(failure)
@@ -863,6 +962,7 @@ final class ShellJob: @unchecked Sendable {
     private var executorActive = false
     private var interrupted: Interruption?
     private var finished = false
+    private var abandonedCommand = false
     private var result: ShellResult?
     private var continuations: [CheckedContinuation<ShellResult, Never>] = []
     private var deadlineWork: DispatchWorkItem?
@@ -917,6 +1017,19 @@ final class ShellJob: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return interrupted
+    }
+
+    /// A command of this job ignored the stop and was left running on its own.
+    func noteAbandoned() {
+        lock.lock()
+        abandonedCommand = true
+        lock.unlock()
+    }
+
+    var hadAbandonedCommand: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return abandonedCommand
     }
 
     func complete(_ value: ShellResult) {
