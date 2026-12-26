@@ -297,6 +297,47 @@ struct ToolCardView: View {
         return "Показаны первые \(Self.outputLimit / 1000) КБ из \(total / 1000) КБ"
     }
 
+    /// The diff with its colours: additions green, deletions red, headers and notes muted.
+    /// One attributed string keeps the whole diff a single text view.
+    private static func colored(_ text: String) -> AttributedString {
+        var result = AttributedString()
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (number, line) in lines.enumerated() {
+            let last = number == lines.count - 1
+            // A text that ends with a newline has nothing after it; `split` still adds an empty line.
+            if last && line.isEmpty { break }
+            var piece = AttributedString(last ? String(line) : line + "\n")
+            piece.foregroundColor = diffColor(String(line), fileHeader: number < 2)
+            result += piece
+        }
+        return result
+    }
+
+    /// The two file headers are the first lines of every diff; the rest is told by its marker.
+    private static func diffColor(_ line: String, fileHeader: Bool) -> Color {
+        if line.hasPrefix("@@") || line.hasPrefix("\\") || line.hasPrefix("…") { return OCTheme.muted }
+        if fileHeader && (line.hasPrefix("--- ") || line.hasPrefix("+++ ")) { return OCTheme.muted }
+        if line.hasPrefix("+") { return OCTheme.green }
+        if line.hasPrefix("-") { return OCTheme.red }
+        return OCTheme.text
+    }
+
+    /// «Изменения: 3 добавлено, 1 удалено». The part carries no counts, so they are read off
+    /// the diff itself, file headers left out.
+    private static func changesSummary(_ diff: String) -> String {
+        var added = 0
+        var removed = 0
+        for line in diff.split(separator: "\n", omittingEmptySubsequences: false).dropFirst(2) {
+            if line.hasPrefix("+") {
+                added += 1
+            } else if line.hasPrefix("-") {
+                removed += 1
+            }
+        }
+        guard added + removed > 0 else { return "Изменения" }
+        return "Изменения: \(added) добавлено, \(removed) удалено"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -360,11 +401,11 @@ struct ToolCardView: View {
                         .frame(maxHeight: 280)
                     }
                     if !part.diff.isEmpty {
-                        Text(clipped(part.diff))
+                        Text(Self.colored(clipped(part.diff)))
                             .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(OCTheme.text)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityLabel(Text(verbatim: Self.changesSummary(part.diff)))
                     }
                     if isCapped {
                         if !showAll {

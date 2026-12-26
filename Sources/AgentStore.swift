@@ -1,4 +1,5 @@
 import Foundation
+import ShellCore
 
 enum AgentPaths {
     static var documents: URL {
@@ -289,8 +290,8 @@ final class AgentStore: @unchecked Sendable {
     private var reverted: [String: [[String: Any]]] = [:]
     private let fileURL: URL
 
-    /// Diffs keep at most this much of each side; whole texts made sessions.json grow without bound.
-    private static let diffLimit = 64 * 1024
+    /// A stored diff is at most this many characters; the note that says so follows the cut.
+    private static let diffLimit = 120_000
 
     /// Cheap: no file IO. `ensureLoaded()` loads on a background queue; the
     /// synchronous accessors load on demand instead.
@@ -361,7 +362,8 @@ final class AgentStore: @unchecked Sendable {
         sessions = list
         messages = msgs ?? [:]
         todos = tds ?? [:]
-        diffs = dfs ?? [:]
+        // Diffs written by older builds kept both whole texts; they take today's shape here, once.
+        diffs = (dfs ?? [:]).mapValues { $0.map(Self.currentDiff) }
         return true
     }
 
@@ -587,25 +589,39 @@ final class AgentStore: @unchecked Sendable {
         return diffs[sid] ?? []
     }
 
-    private static func capped(_ text: String) -> String {
-        guard text.utf8.count > diffLimit else { return text }
-        return String(decoding: text.utf8.prefix(diffLimit), as: UTF8.self)
+    /// The one shape a diff record has on disk: the file, its unified diff and the real counts.
+    private static func diffRecord(file: String, diff: String, additions: Int, deletions: Int) -> [String: Any] {
+        [
+            "file": file,
+            "diff": UnifiedDiff.capped(diff, limit: diffLimit),
+            "additions": max(0, additions),
+            "deletions": max(0, deletions)
+        ]
     }
 
-    func addDiff(_ sid: String, file: String, before: String, after: String) {
+    /// A record in today's shape. Builds before this one stored the whole `before` and `after`
+    /// texts instead of a diff; such a record is converted once, as it is loaded, and the texts
+    /// are dropped, so an old session file shrinks at its next save.
+    private static func currentDiff(_ record: [String: Any]) -> [String: Any] {
+        let file = record["file"] as? String ?? ""
+        if let diff = record["diff"] as? String {
+            return diffRecord(file: file, diff: diff,
+                              additions: record["additions"] as? Int ?? 0,
+                              deletions: record["deletions"] as? Int ?? 0)
+        }
+        let before = record["before"] as? String ?? ""
+        let after = record["after"] as? String ?? ""
+        let stats = UnifiedDiff.stats(old: before, new: after)
+        return diffRecord(file: file, diff: UnifiedDiff.make(old: before, new: after, path: file) ?? "",
+                          additions: stats.additions, deletions: stats.deletions)
+    }
+
+    func addDiff(_ sid: String, file: String, diff: String, stats: UnifiedDiff.Stats) {
         lock.lock(); defer { lock.unlock() }
         loadIfNeeded()
-        let additions = after.split(separator: "\n", omittingEmptySubsequences: false).count
-        let removals = before.split(separator: "\n", omittingEmptySubsequences: false).count
         var list = diffs[sid] ?? []
         list.removeAll { ($0["file"] as? String) == file }
-        list.append([
-            "file": file,
-            "before": Self.capped(before),
-            "after": Self.capped(after),
-            "additions": max(0, additions - 1),
-            "deletions": max(0, removals - 1)
-        ])
+        list.append(Self.diffRecord(file: file, diff: diff, additions: stats.additions, deletions: stats.deletions))
         diffs[sid] = list
         scheduleSave()
     }
