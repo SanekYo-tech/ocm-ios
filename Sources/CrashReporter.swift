@@ -32,7 +32,7 @@ final class CrashReporter: NSObject, MXMetricManagerSubscriber {
     private static let startLock = NSLock()
     private static var started = false
     /// The handler that was installed before ours, if any; it runs after ours.
-    private static var previousHandler: ((NSException?) -> Void)?
+    private static var previousHandler: (@convention(c) (NSException) -> Void)?
 
     private static let iso: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
