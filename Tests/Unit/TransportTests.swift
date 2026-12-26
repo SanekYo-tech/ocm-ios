@@ -52,13 +52,17 @@ final class TransportTests: XCTestCase {
         } else {
             XCTAssertTrue((100...599).contains(root.status), "unexpected status \(root.status)")
         }
-        // An API route answers with JSON: the response head must come through parsed.
+        // An API route answers with a status of its own; the response head must come through
+        // parsed. Its content type is reported, not asserted: what the gateway returns to an
+        // empty body is its business, and may change.
         let api = try await post("opencode.ai", path: "/zen/v1/chat/completions", bound: 60)
         if let error = api.error {
             XCTFail("request failed: \(error.localizedDescription)")
         } else {
             XCTAssertTrue((100...599).contains(api.status), "unexpected status \(api.status)")
-            XCTAssertNotNil(api.headers?["content-type"], "the response head was not parsed")
+            let headers = api.headers ?? [:]
+            XCTAssertFalse(headers.isEmpty, "status \(api.status): the response head was not parsed")
+            print("transport probe: /zen/v1/chat/completions -> HTTP \(api.status), content-type: \(headers["content-type"] ?? "(none)")")
         }
     }
 
