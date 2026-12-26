@@ -15,6 +15,8 @@ static const NSUInteger kOCMHeadBytes = 64 * 1024;
 static const NSUInteger kOCMTailBytes = 512 * 1024;
 // A command that is still running this long after a stop was requested is left to itself.
 static const NSTimeInterval kOCMKillGrace = 10.0;
+// How long a command may run when its caller names no limit of its own: the job maximum.
+static const NSTimeInterval kOCMDefaultCommandLimit = 10 * 60.0;
 // How long a pipe reader may need to see EOF once the command has ended.
 static const int64_t kOCMReaderGrace = 5 * NSEC_PER_SEC;
 static const useconds_t kOCMPollInterval = 20000;
@@ -554,6 +556,18 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
                 fwrite(stdinBody.bytes, 1, stdinBody.length, input);
             }
             rewind(input);
+        } else {
+            // Never NULL: ios_system's cleanup and the commands themselves call fileno() on all
+            // three streams. With a NULL stdin `cat` crashed inside its file loop, the crash
+            // handler then crashed again in the cleanup, and the thread ended deadlocked on a
+            // stdio lock with its pid still taken -- every external command hung this way.
+            // /dev/null reads as end of file at once.
+            input = fopen("/dev/null", "r");
+            if (input == NULL) {
+                failure = @"shell: cannot open /dev/null\n";
+                exitCode = 1;
+                goto cleanup;
+            }
         }
 
         // The fork records the current directory; ios_system returns the process to it when the
@@ -598,6 +612,11 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         systemResult = ios_system(command.UTF8String ?: "");
         pthread_t last = ios_getLastThreadId();
         pthread_t stage = (last != previousLast && (intptr_t)last > 0) ? last : 0;
+        // A caller that passes no `shouldKill` still gets a bound: the longest a job may run
+        // plus the grace, so one runaway command never holds the console for good.
+        BOOL (^stopRequested)(void) = shouldKill ?: ^BOOL {
+            return -[startedAt timeIntervalSinceNow] > kOCMDefaultCommandLimit;
+        };
 
         // `joinMainThread` is off, so ios_system returns at once. Completion follows the contract
         // of ios_waitpid (libc_replacement.c): ios_getThreadId is -1 until the thread starts,
@@ -607,7 +626,7 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         for (;;) {
             pthread_t running = ios_getThreadId(pid);
             if (running == 0 && (stage == 0 || ios_getLastThreadId() == 0)) break;
-            if (shouldKill != nil && shouldKill()) {
+            if (stopRequested()) {
                 if (killStartedAt == nil) killStartedAt = [NSDate date];
                 // One cancellation per thread, aimed at a thread this command owns and only once
                 // that thread exists: the root's, and the stage's once the root is gone. ios_kill()
