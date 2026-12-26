@@ -640,8 +640,8 @@ NSData * _Nullable BoringHTTPPost(NSString *host,
                 failure = readFailure ?: BoringError(BoringHTTPErrorCodeMalformed, @"Некорректный ответ сервера", @"пустой ответ");
             } else if (!decoder.complete && decoder.framing != BoringBodyUntilClose) {
                 // Content-Length not reached or the chunked stream was cut off.
-                NSString *cut = [NSString stringWithFormat:@"HTTP %d: получено %lu байт, а соединение закрылось",
-                                 code, (unsigned long)decoder.received];
+                NSString *cut = [NSString stringWithFormat:@"HTTP %ld: получено %lu байт, а соединение закрылось",
+                                 (long)code, (unsigned long)decoder.received];
                 NSString *reason = readFailure.userInfo[BoringHTTPReasonKey];
                 failure = BoringError(BoringHTTPErrorCodeIncomplete, @"Неполный ответ сервера",
                                       reason ? [cut stringByAppendingFormat:@" (%@)", reason] : cut);
