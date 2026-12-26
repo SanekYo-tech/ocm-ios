@@ -26,7 +26,7 @@ indirect enum WireJSON {
     }
 
     /// `{"type": "array", "items": <items>}`.
-    static func array(of items: WireJSON) -> WireJSON {
+    static func listOf(_ items: WireJSON) -> WireJSON {
         .object([("type", .string("array")), ("items", items)])
     }
 
@@ -34,6 +34,11 @@ indirect enum WireJSON {
     subscript(key: String) -> WireJSON? {
         guard case .object(let fields) = self else { return nil }
         return fields.first { $0.0 == key }?.1
+    }
+
+    var arrayValue: [WireJSON]? {
+        guard case .array(let items) = self else { return nil }
+        return items
     }
 
     var stringValue: String? {

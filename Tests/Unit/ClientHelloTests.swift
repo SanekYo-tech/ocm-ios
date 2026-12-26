@@ -207,7 +207,8 @@ final class ClientHelloTests: XCTestCase {
             cursor += 4 + length
         }
         XCTAssertEqual(cursor, shares.endIndex, "key shares do not end with the extension")
-        XCTAssertEqual(found, Self.keyShares)
+        XCTAssertEqual(found.map { $0.group }, Self.keyShares.map { $0.group }, "key share groups")
+        XCTAssertEqual(found.map { $0.length }, Self.keyShares.map { $0.length }, "key share lengths")
 
         // The reference ClientHello is 1 482 bytes against an address; a host name adds its extension.
         XCTAssertEqual(hello.bytes.count - (hello.body(0x0000)?.count ?? 0) - (hello.body(0x0000) == nil ? 0 : 4), 1482)

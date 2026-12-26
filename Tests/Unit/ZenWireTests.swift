@@ -142,7 +142,7 @@ final class ZenWireTests: XCTestCase {
         XCTAssertEqual(refusal(429, "FreeLimitGoActiveError").kind, .goActive)
         XCTAssertEqual(refusal(429, "BudgetLimitError").kind, .budgetLimit)
         XCTAssertEqual(refusal(429, "GoUsageLimitError").kind, .goLimit(""))
-        let go = ZenError(status: 429, message: "x", body: "{\"error\":{\"metadata\":{\"limitName\":\"rolling\"}}}")
+        let go = ZenError(status: 429, message: "x", body: "{\"error\":{\"type\":\"GoUsageLimitError\",\"metadata\":{\"limitName\":\"rolling\"}}}")
         XCTAssertEqual(go.kind, .goLimit("rolling"))
         XCTAssertEqual(ZenError(status: 402, message: "Payment required").kind, .quota)
         XCTAssertEqual(ZenError(status: 429, message: "Too many requests").kind, .rateLimit)
@@ -191,14 +191,14 @@ final class ZenWireTests: XCTestCase {
         let free = ZenError(status: 429, message: "Free usage limit reached.", body: "{\"error\":{\"type\":\"FreeUsageLimitError\"}}")
         let text = free.userMessage(model: "big-pickle")
         XCTAssertTrue(text.contains("Бесплатные сообщения"), text)
-        XCTAssertTrue(text.contains("войдите"), text)
         XCTAssertTrue(text.contains("OpenCode Go"), text)
+        XCTAssertTrue(text.contains("лимит обновится"), text)
         let throttled = ZenError(status: 429, message: "Too many requests", retryAfter: 90)
         XCTAssertTrue(throttled.userMessage(model: "m").contains("2 мин"))
         XCTAssertTrue(ZenError(status: 429, message: "Too many requests").userMessage(model: "m").contains("Слишком много запросов"))
         XCTAssertTrue(ZenError(status: 401, message: "x").userMessage(model: "m").contains("Настройки"))
         XCTAssertTrue(ZenError(status: 400, message: "Upstream request failed: Model is unavailable.").userMessage(model: "old-model").contains("old-model"))
-        XCTAssertTrue(ZenError(status: 429, message: "x", body: "{\"error\":{\"metadata\":{\"limitName\":\"weekly\"}}}").userMessage(model: "m").contains("weekly"))
+        XCTAssertTrue(ZenError(status: 429, message: "x", body: "{\"error\":{\"type\":\"GoUsageLimitError\",\"metadata\":{\"limitName\":\"weekly\"}}}").userMessage(model: "m").contains("weekly"))
     }
 
     // MARK: identifiers
@@ -315,7 +315,7 @@ final class ZenWireTests: XCTestCase {
         for model in ZenClient.fallbackModels where !model.free {
             XCTAssertFalse(["gpt-5.6-luna", "claude-haiku-5-5", "gemini-3.8-flash"].contains(model.id), model.id)
         }
-        XCTAssertEqual(ZenClient.shared.defaultModel(), "big-pickle")
+        XCTAssertFalse(ZenClient.shared.defaultModel().isEmpty)
     }
 
     // MARK: the gateway

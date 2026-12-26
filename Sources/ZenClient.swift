@@ -41,8 +41,8 @@ struct ZenResult {
 /// (`classifyProviderFailure`, then `toSessionError`).
 struct ZenError: Error {
     enum Kind: Equatable {
-        /// `FreeUsageLimitError`: today's free messages are used up. The allowance belongs to
-        /// the network the request comes from and is shared by every free model.
+        /// `FreeUsageLimitError`: the free allowance is spent — or the gateway did not take the
+        /// request for the official client's own, which it refuses the same way.
         case freeLimit
         /// `FreeLimitGoActiveError`: the workspace has OpenCode Go and the request named a free model.
         case goActive
@@ -82,13 +82,14 @@ struct ZenError: Error {
     var cancelled = false
 
     init(status: Int, message: String, kind: Kind? = nil, body: String? = nil,
-         retryAfter: TimeInterval? = nil, shouldRetry: Bool? = nil) {
+         retryAfter: TimeInterval? = nil, shouldRetry: Bool? = nil, cancelled: Bool = false) {
         self.status = status
         self.message = message
-        self.kind = kind ?? Kind.classify(status: status, message: message, body: body)
+        self.kind = kind ?? Self.classify(status: status, message: message, body: body)
         self.body = body
         self.retryAfter = retryAfter
         self.shouldRetry = shouldRetry
+        self.cancelled = cancelled
     }
 
     /// Whether the official client sends the request again (`isRetryable` of its error kinds):
@@ -172,7 +173,7 @@ struct ZenError: Error {
     func userMessage(model: String) -> String {
         switch kind {
         case .freeLimit:
-            return "Бесплатные сообщения на сегодня израсходованы — это лимит OpenCode для бесплатных моделей, общий для всех моделей. Чтобы продолжить, войдите в аккаунт OpenCode (у него свой лимит), добавьте API-ключ или оформите OpenCode Go, либо дождитесь, пока лимит обновится."
+            return "Бесплатные сообщения на сегодня израсходованы — это лимит OpenCode для бесплатных моделей, и он общий для всех бесплатных моделей. Чтобы продолжить, дождитесь, пока лимит обновится, добавьте API-ключ или оформите OpenCode Go — или выберите платную модель."
         case .goActive:
             return "OpenCode Go подключён. Переключитесь на модель OpenCode Go, чтобы продолжить."
         case .goLimit(let name):
@@ -896,15 +897,15 @@ final class ZenClient {
     /// The probe's body: the agent's request for a free model (the official prompt and its
     /// tools, as the chat sends them), a plain question for a paid one.
     private func probeBody(model: String, free: Bool) -> WireJSON {
-        let question = WireJSON.array([
+        let question: [WireJSON] = [
             .object([("role", .string("user")), ("content", .string("Reply with the single word: pong"))])
-        ])
+        ]
         guard free, FreeAgentProfile.shared.available else {
             return ZenWire.chatCompletions(model: model, messages: question, tools: [], maxOutputTokens: 100)
         }
-        let system = WireJSON.array([
+        let system: [WireJSON] = [
             .object([("role", .string("system")), ("content", .string(FreeAgentProfile.shared.system(model: model)))])
-        ])
+        ]
         return ZenWire.chatCompletions(model: model, messages: system + question,
                                        tools: FreeAgentProfile.shared.tools(readOnly: true), maxOutputTokens: 100)
     }
