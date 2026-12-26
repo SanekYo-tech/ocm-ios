@@ -268,7 +268,7 @@ final class ShellRunner: @unchecked Sendable {
         var text = ""
         for element in Mirror(reflecting: field).children {
             guard let byte = element.value as? Int8, byte != 0 else { break }
-            text.append(UnicodeScalar(UInt8(bitPattern: byte)))
+            text.append(Character(UnicodeScalar(UInt8(bitPattern: byte))))
         }
         return text
     }
@@ -345,7 +345,7 @@ final class ShellRunner: @unchecked Sendable {
         let arguments = ShellRunner.withAssignments(command, context: &context) { context in
             context.arguments(command.textWithoutAssignments, expandTilde: true)
         }
-        let argv = ShellRunner.rebacingPaths(arguments, workspacePath: context.workspace.path)
+        let argv = ShellRunner.rebasingPaths(arguments, workspacePath: context.workspace.path)
         guard LsBuiltin.isSupported(argv) else { return nil }
         let result = LsBuiltin.run(argv, context: &context)
         output.print(OutputPolicy.normalize(result.output))
@@ -543,6 +543,9 @@ final class ShellRunner: @unchecked Sendable {
             return ExitStatus.notFound
         case .available:
             break
+        @unknown default:
+            output.print("shell: \(name): command not found\n")
+            return ExitStatus.notFound
         }
         // `NAME=value` words are exported for this command only (ios_system gives it its own table).
         let assignments: [[String]] = command.assignments.map { assignment in

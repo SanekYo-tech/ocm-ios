@@ -622,7 +622,7 @@ struct DiagnosticsView: View {
         }
         output += "\n$ \(command)\n"
         Task.detached(priority: .userInitiated) {
-            let result = ShellRunner.shared.run(command, cwd: AgentPaths.workspace.path, timeout: 60)
+            let result = await ShellRunner.shared.run(command, cwd: AgentPaths.workspace.path, timeout: 60)
             await MainActor.run {
                 output += result.output
                 if !result.output.hasSuffix("\n") { output += "\n" }

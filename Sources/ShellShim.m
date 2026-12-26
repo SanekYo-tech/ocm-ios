@@ -182,14 +182,15 @@ static void *OCMPipeReaderMain(void *argument) {
 // MARK: - Result
 
 @interface OCMShellResult ()
-@property (readonly) int exitCode;
-@property (readonly) NSData *bytes;
-@property (readonly) NSUInteger headLength;
-@property (readonly) unsigned long long totalBytes;
-@property (readonly) BOOL truncated;
-@property (readonly) BOOL killed;
-@property (readonly) BOOL abandoned;
-@property (readonly, nullable) NSString *failure;
+// Redeclared readwrite so the implementation can synthesize their storage.
+@property int exitCode;
+@property NSData *bytes;
+@property NSUInteger headLength;
+@property unsigned long long totalBytes;
+@property BOOL truncated;
+@property BOOL killed;
+@property BOOL abandoned;
+@property (nullable) NSString *failure;
 @end
 
 @implementation OCMShellResult
