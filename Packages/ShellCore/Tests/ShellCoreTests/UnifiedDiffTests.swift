@@ -220,7 +220,7 @@ final class UnifiedDiffTests: XCTestCase {
         XCTAssertEqual(Array(decomposed.utf8), [97, 204, 129])
         let diff = UnifiedDiff.make(old: decomposed + "\n", new: "\u{E9}\n", path: "x")!
         XCTAssertEqual(diff, "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-\(decomposed)\n+\u{E9}\n")
-        XCTAssertEqual(Array(Array(diff.utf8).suffix(10)), [45, 97, 204, 129, 10, 43, 195, 169, 10])
+        XCTAssertEqual(Array(Array(diff.utf8).suffix(9)), [45, 97, 204, 129, 10, 43, 195, 169, 10])
     }
 
     func testPathIsUsedAsGiven() {
