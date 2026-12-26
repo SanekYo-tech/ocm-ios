@@ -183,7 +183,8 @@ jobs:
             elapsed=$((SECONDS - started))
             if [ "$samples" -lt 12 ] && [ "$elapsed" -ge "$next" ]; then
               next=$((elapsed + 15))
-              pid="$(pgrep -x "$SCHEME" | head -n1)"
+              # The shell runs with -e and pipefail: an empty `pgrep` result must not end the step.
+              pid="$(pgrep -x "$SCHEME" | head -n1 || true)"
               if [ -n "$pid" ]; then
                 samples=$((samples + 1))
                 sample "$pid" 2 -file "$RUNNER_TEMP/samples/sample-$samples-at-${elapsed}s.txt" >/dev/null 2>&1 || true
