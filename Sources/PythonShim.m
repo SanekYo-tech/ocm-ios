@@ -909,6 +909,7 @@ static NSString *initializePython(void) {
     }
     pErrClear();
     gReady = YES;
+    OCMLog(@"python", @"bootstrap done, interpreter ready");
     return nil;
 }
 
@@ -1169,7 +1170,11 @@ static void *interpreterMain(void *argument) {
     return NULL;
 }
 
-// Blocks until the interpreter thread made its one-time start-up attempt.
+// Blocks until the interpreter thread made its one-time start-up attempt. Every caller goes
+// through the same `dispatch_once`: the one that starts the thread waits for the outcome inside
+// the block, a caller that arrives meanwhile waits for the block itself, and later callers find
+// it finished. The semaphore is signalled once, by the interpreter thread, so it can only be
+// waited for there: waited for on every call, it hung the second call for good.
 static NSString *ensureInterpreter(void) {
     dispatch_once(&gInterpreterOnce, ^{
         gInitDone = dispatch_semaphore_create(0);
@@ -1187,8 +1192,8 @@ static NSString *ensureInterpreter(void) {
         } else {
             pthread_detach(thread);
         }
+        dispatch_semaphore_wait(gInitDone, DISPATCH_TIME_FOREVER);
     });
-    dispatch_semaphore_wait(gInitDone, DISPATCH_TIME_FOREVER);
     return gReady ? nil : (gLoadError ?: @"python3: рантайм недоступен");
 }
 
