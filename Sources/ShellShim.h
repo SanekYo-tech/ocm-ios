@@ -69,6 +69,10 @@ void OCMShellKill(void);
 /// `YES` while a command occupies the console thread.
 BOOL OCMShellIsRunning(void);
 
+/// Diagnostics: performs the locale switch every BSD command starts with and reports whether
+/// the C library answered. Safe to call on any thread except the main one.
+BOOL OCMShellLocaleProbe(void);
+
 /// Runs `block` on the console thread and waits for it. Every ios_system call must go through here.
 void OCMShellRunSync(dispatch_block_t block);
 

@@ -2,6 +2,7 @@
 #import "AppLogShim.h"
 #import <ios_system/ios_system.h>
 #include <errno.h>
+#include <locale.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -17,6 +18,12 @@ static const NSTimeInterval kOCMKillGrace = 10.0;
 // How long a pipe reader may need to see EOF once the command has ended.
 static const int64_t kOCMReaderGrace = 5 * NSEC_PER_SEC;
 static const useconds_t kOCMPollInterval = 20000;
+// How long a command's cleanup may take to finish before the console stops waiting for it
+// (polls at `kOCMPollInterval`).
+static const int kOCMCleanupWaitSpins = 500;
+// A command that is still running this long is written to the log once, with what ios_system
+// knows about it: the first lead when a command does not end.
+static const NSTimeInterval kOCMSlowCommand = 3.0;
 // Last-resort bound on waiting for the console thread. A job always ends by its own deadline
 // (10 minutes at most) plus the kill grace, so reaching this means something went wrong.
 static const int64_t kOCMConsoleWait = 20 * 60 * NSEC_PER_SEC;
@@ -104,6 +111,7 @@ static const int64_t kOCMConsoleWait = 20 * 60 * NSEC_PER_SEC;
 
 @interface OCMPipeReader ()
 @property (assign) int descriptor;
+@property (assign) BOOL isError;
 @property (strong) dispatch_semaphore_t finished;
 - (void)deliverBytes:(const void *)bytes length:(NSUInteger)length;
 @end
@@ -111,6 +119,7 @@ static const int64_t kOCMConsoleWait = 20 * 60 * NSEC_PER_SEC;
 static void *OCMPipeReaderMain(void *argument) {
     // The +1 that pthread_create received is released when `reader` goes out of scope.
     OCMPipeReader *reader = (__bridge_transfer OCMPipeReader *)argument;
+    pthread_setname_np(reader.isError ? "ocm-pipe-err" : "ocm-pipe-out");
     @autoreleasepool {
         uint8_t buffer[16384];
         for (;;) {
@@ -229,7 +238,26 @@ static dispatch_once_t gConsoleOnce;
 static pthread_t gConsoleThread = 0;
 static NSURL *gRootURL = nil;
 static atomic_int gRunning = 0;
-static atomic_int gStuckPid = 0;
+
+// ios_system keeps commands from starting or ending while another one is still ending: several
+// of its functions spin on this counter, which its libc replacement exports.
+extern _Atomic(int) cleanup_counter;
+
+/// Waits, with a bound, for a command's cleanup to finish. `NO` when one is wedged: a thread
+/// cancelled inside its cleanup handler never decrements the counter again, and every later
+/// command would spin on it forever. The counter is reset then, so the console stays usable.
+static BOOL OCMCleanupSettled(void) {
+    int spins = 0;
+    while (cleanup_counter > 0 && spins < kOCMCleanupWaitSpins) {
+        usleep(kOCMPollInterval);
+        spins++;
+    }
+    if (cleanup_counter <= 0) return YES;
+    OCMLog(@"shell", [NSString stringWithFormat:@"ios_system cleanup counter stuck at %d: resetting it",
+                       cleanup_counter]);
+    atomic_store(&cleanup_counter, 0);
+    return NO;
+}
 
 static OCMShellResult *OCMExecuteOnConsole(NSString *command,
                                            NSString *cwd,
@@ -459,6 +487,7 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         OCMPipeReader *errorReader = nil;
         NSString *failure = nil;
         NSDate *killStartedAt = nil;
+        NSDate *startedAt = nil;
         int exitCode = 0;
         int systemResult = 0;
         int pid = 0;
@@ -466,24 +495,13 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         BOOL errorStarted = NO;
         BOOL killed = NO;
         BOOL abandoned = NO;
+        BOOL rootCancelled = NO;
+        BOOL stageCancelled = NO;
+        BOOL slowLogged = NO;
 
         atomic_store(&gRunning, 1);
 
         if (command.length == 0) goto cleanup;
-
-        // A command that ignored an earlier stop still occupies ios_system. Its pid reads as -1
-        // while it has not started yet, which can no longer happen once it was given up on.
-        int stuckPid = atomic_load(&gStuckPid);
-        if (stuckPid != 0) {
-            pthread_t stuckThread = ios_getThreadId(stuckPid);
-            if (stuckThread == 0 || stuckThread == (pthread_t)-1) {
-                atomic_store(&gStuckPid, 0);
-            } else {
-                failure = @"shell: the previous command is still terminating\n";
-                exitCode = 125;
-                goto cleanup;
-            }
-        }
 
         // Stopped before it began: never start it.
         if (shouldKill != nil && shouldKill()) {
@@ -545,6 +563,9 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
             exitCode = 1;
             goto cleanup;
         }
+        // A command that was given up on earlier may still be ending. ios_system would spin on
+        // that without a bound of its own, so it is waited for here first.
+        (void)OCMCleanupSettled();
         ios_setDirectoryURL(gRootURL);
         pid = ios_fork();
         if (pid <= 0) {
@@ -567,26 +588,50 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         thread_stdout = outputStream;
         thread_stderr = errorStream;
 
-        // ios_system keeps the root thread of a command joinable when the session had no previous
-        // one ("will be joined later") and detaches it otherwise. It is joined after the wait.
-        pthread_t previousRoot = ios_getLastThreadId();
+        // ios_system registers a thread as the session's "last thread" in exactly one case: a pipe
+        // stage started while the session had none. That thread stays joinable ("will be joined
+        // later"); every other thread is detached. The stages of this command are all started
+        // before ios_system returns, so the last thread read here belongs to it -- unless it was
+        // already there before, left behind by an earlier command that never ended cleanly.
+        pthread_t previousLast = ios_getLastThreadId();
+        startedAt = [NSDate date];
         systemResult = ios_system(command.UTF8String ?: "");
-        pthread_t root = ios_getLastThreadId();
-        BOOL rootIsJoinable = (root != previousRoot && root != 0 && root != (pthread_t)-1);
+        pthread_t last = ios_getLastThreadId();
+        pthread_t stage = (last != previousLast && (intptr_t)last > 0) ? last : 0;
 
         // `joinMainThread` is off, so ios_system returns at once. Completion follows the contract
         // of ios_waitpid (libc_replacement.c): ios_getThreadId is -1 until the thread starts,
-        // positive while it runs and 0 once it has finished. The session's "last thread" is not
-        // part of the test: it is cleared by the command thread in its own session, which may be
-        // a copy of this one, so waiting for it to become 0 can wait forever.
-        // This is the thread that owns the session: the only one `ios_kill` can act from.
+        // positive while it runs and 0 once its cleanup has released the pid. A pipe stage is
+        // waited for as well: it writes into the streams closed below, through the session's
+        // last thread, which its cleanup clears.
         for (;;) {
             pthread_t running = ios_getThreadId(pid);
-            if (running == 0) break;
+            if (running == 0 && (stage == 0 || ios_getLastThreadId() == 0)) break;
             if (shouldKill != nil && shouldKill()) {
                 if (killStartedAt == nil) killStartedAt = [NSDate date];
-                ios_kill();
-                if ((intptr_t)running > 0) pthread_cancel(running);
+                // One cancellation per thread, aimed at a thread this command owns and only once
+                // that thread exists: the root's, and the stage's once the root is gone. ios_kill()
+                // is deliberately not used: it acts on the session's root-thread field, which
+                // ios_system clears only when a command ends by itself, so after a command was
+                // given up on the field can name a thread that no longer exists. And a second
+                // cancellation could land inside the thread's cleanup handler and leave it
+                // half-done: a thread that ignores the first one is left to the grace period.
+                if ((intptr_t)running > 0) {
+                    if (!rootCancelled) {
+                        rootCancelled = YES;
+                        pthread_cancel(running);
+                    }
+                } else if (stage != 0 && ios_getLastThreadId() == stage && !stageCancelled) {
+                    stageCancelled = YES;
+                    pthread_cancel(stage);
+                }
+            }
+            if (!slowLogged && -[startedAt timeIntervalSinceNow] > kOCMSlowCommand) {
+                slowLogged = YES;
+                OCMLog(@"shell", [NSString stringWithFormat:
+                    @"still running after %.0f s: thread %p, last thread %p, status %d, stop requested: %s ⏎  command: %@",
+                    kOCMSlowCommand, running, ios_getLastThreadId(), ios_getCommandStatus(),
+                    killStartedAt != nil ? "yes" : "no", OCMLogClip(command, 200)]);
             }
             if (killStartedAt != nil && -[killStartedAt timeIntervalSinceNow] > kOCMKillGrace) {
                 OCMLog(@"shell", [NSString stringWithFormat:@"kill grace of %.0f s expired, giving up on: %@",
@@ -598,9 +643,9 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         }
 
         if (killStartedAt != nil) killed = YES;
-        if (rootIsJoinable && !abandoned) {
-            // The thread registered for the pid has returned; joining frees its stack.
-            pthread_join(root, NULL);
+        if (stage != 0 && !abandoned) {
+            // The stage is joinable and has ended; joining frees its stack.
+            pthread_join(stage, NULL);
         }
         if (abandoned) {
             if (ios_getThreadId(pid) == (pthread_t)-1) {
@@ -612,7 +657,12 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
                 abandoned = NO;
                 exitCode = 130;
             } else {
-                atomic_store(&gStuckPid, pid);
+                // The thread ignored the stop and may never end. It must not take the console
+                // with it: the pid is released and the next command gets a fresh one. Its streams
+                // and the readers are left in place for it; should it end after all, its cleanup
+                // finds no pid of its own and only closes those streams.
+                (void)OCMCleanupSettled();
+                if (ios_getThreadId(pid) > 0) ios_releaseThreadId(pid);
             }
         } else {
             // The command's cleanup restores the environment and the directory a moment after its
@@ -639,8 +689,8 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
                               exitCode, failure, OCMLogClip(command, 200)]);
         }
         if (abandoned) {
-            OCMLog(@"shell", [NSString stringWithFormat:@"command abandoned: pid %d still holds the console: %@",
-                              pid, OCMLogClip(command, 200)]);
+            OCMLog(@"shell", [NSString stringWithFormat:@"command given up on: pid %d, thread %p ⏎  command: %@",
+                              pid, ios_getThreadId(pid), OCMLogClip(command, 200)]);
         }
 
         if (abandoned) {
@@ -713,4 +763,10 @@ void OCMShellKill(void) {
 
 BOOL OCMShellIsRunning(void) {
     return atomic_load(&gRunning) != 0;
+}
+
+BOOL OCMShellLocaleProbe(void) {
+    // Diagnostics: the first thing every BSD command does. Answers whether the C library's
+    // locale switch returns at all in this process, on a thread of the caller's choosing.
+    return setlocale(LC_CTYPE, "") != NULL;
 }

@@ -165,9 +165,9 @@ func prepareShell() {
     OCMShellInit(AgentPaths.workspace.path)
 }
 
-/// Runs one script through the runner with a hard bound. A command that never ends leaves
-/// the console busy for the rest of the process ("the previous command is still terminating"),
-/// so from then on the shell tests skip instead of failing one after another.
+/// Runs one script through the runner with a hard bound. A command that had to be stopped
+/// although nothing asked it to be slow is remembered (`RuntimeHealth`), and from then on
+/// the shell tests skip instead of waiting out a bound each.
 func runShell(_ command: String, cwd: String, timeout: TimeInterval = 30, bound: TimeInterval = 60,
               onOutput: (@Sendable (String) -> Void)? = nil) async throws -> ShellResult {
     try RuntimeHealth.checkShell()
@@ -175,8 +175,10 @@ func runShell(_ command: String, cwd: String, timeout: TimeInterval = 30, bound:
         let result = try await within(bound, command) {
             await ShellRunner.shared.run(command, cwd: cwd, timeout: timeout, onOutput: onOutput)
         }
-        if result.output.contains("the previous command is still terminating") {
-            RuntimeHealth.noteShellFailure("a command never terminated; the console reports it is still busy")
+        // Tests that mean to time out ask for a limit of a few seconds; a longer one is a bound
+        // the command was never expected to reach.
+        if result.timedOut && timeout > 5 {
+            RuntimeHealth.noteShellFailure("\(command) ran into its timeout of \(Int(timeout)) s")
         }
         return result
     } catch {

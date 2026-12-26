@@ -171,20 +171,29 @@ jobs:
             "${args[@]}" 2>&1 | tee "$LOG" &
           fi
           runner=$!
-          # The suite normally ends within two minutes. If the host app is still alive long
-          # after that, something hangs: record where its threads are stuck, once.
-          sampled=0
+          # Thread samples of the host app while the suite runs, every 15 s and at most 12: the
+          # suite normally ends within two minutes, and a hang shows where its threads are stuck.
+          # Two seconds each, and only while the app is alive (the build comes first).
+          mkdir -p "$RUNNER_TEMP/samples"
+          samples=0
+          next=0
           started=$SECONDS
           while kill -0 "$runner" 2>/dev/null; do
-            sleep 10
-            if [ "$sampled" -eq 0 ] && [ $((SECONDS - started)) -gt 150 ] && pgrep -x "$SCHEME" >/dev/null 2>&1; then
-              sample "$SCHEME" 5 -file "$RUNNER_TEMP/sample.txt" >/dev/null 2>&1 || true
-              sampled=1
+            sleep 5
+            elapsed=$((SECONDS - started))
+            if [ "$samples" -lt 12 ] && [ "$elapsed" -ge "$next" ]; then
+              next=$((elapsed + 15))
+              pid="$(pgrep -x "$SCHEME" | head -n1)"
+              if [ -n "$pid" ]; then
+                samples=$((samples + 1))
+                sample "$pid" 2 -file "$RUNNER_TEMP/samples/sample-$samples-at-${elapsed}s.txt" >/dev/null 2>&1 || true
+              fi
             fi
           done
           status=0
           wait "$runner" || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "samples=$samples" >> "$GITHUB_OUTPUT"
           # Leave the step failing so the artifacts below are collected.
           exit "$status"
 
@@ -198,9 +207,12 @@ jobs:
             echo "no simulator was picked" > "$OUT"
             exit 0
           fi
+          # xcodebuild shuts the device down after the tests; the unified log is read through it.
+          xcrun simctl bootstatus "$UDID" -b >/dev/null 2>&1 || true
           # Everything the host app logged: os_log, NSLog and the diagnostics of the shims.
           xcrun simctl spawn "$UDID" log show --last 60m --info --debug \
             --predicate "process == \"$SCHEME\"" --style compact > "$OUT" 2>&1 || true
+          xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
           wc -l "$OUT"
 
       - name: Job summary
@@ -261,13 +273,16 @@ jobs:
           OUT="$RUNNER_TEMP/failure-artifacts"
           rm -rf "$OUT"
           mkdir -p "$OUT"
-          # The raw log, the simulator's own log and the thread sample of a hang. The result
-          # bundle is left out on purpose: it is over 100 MB and says nothing these do not.
-          for file in xcodebuild-test.log simulator.log sample.txt; do
+          # The raw log, the simulator's own log and the thread samples. The result bundle is
+          # left out on purpose: it is over 100 MB and says nothing these do not.
+          for file in xcodebuild-test.log simulator.log; do
             if [ -f "$RUNNER_TEMP/$file" ]; then
               cp "$RUNNER_TEMP/$file" "$OUT/"
             fi
           done
+          if [ -d "$RUNNER_TEMP/samples" ]; then
+            cp "$RUNNER_TEMP"/samples/*.txt "$OUT/" 2>/dev/null || true
+          fi
           ls -la "$OUT"
 
       - name: Upload failure artifacts
