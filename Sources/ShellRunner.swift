@@ -288,6 +288,12 @@ final class ShellRunner: @unchecked Sendable {
         let name = command.name
         let plumbing = command.hasPipe || command.hasRedirect
 
+        // A pipeline goes to ios_system as a whole and its stages never pass through here, so
+        // a shell behind a pipe would reach ios_system's `dash`, which is not embedded.
+        if command.hasPipe, let shell = ShellScript.atPipeEnd(of: command.textWithoutAssignments) {
+            return ShellRunner.refuseShellScript(shell, output: output)
+        }
+
         // python and git are the app's own implementations; they never go through ios_system.
         let route = ShellRunner.shimRoute(command)
         if route != .none {
@@ -311,11 +317,8 @@ final class ShellRunner: @unchecked Sendable {
         }
         // `sh`, `bash`, `dash` and `zsh` run their script on this shell. ios_system would hand
         // it to `dash`, which is not embedded; here the commands are the same ones either way.
-        if ShellRunner.shellNames.contains(name) {
-            guard !plumbing else {
-                output.print("shell: \(name): pipes and redirects are not supported around a shell script\n")
-                return ExitStatus.usage
-            }
+        if ShellScript.names.contains(name) {
+            guard !plumbing else { return ShellRunner.refuseShellScript(name, output: output) }
             return ShellRunner.withAssignments(command, context: &context) { context in
                 runShellScript(command, name: name, context: &context, job: job, output: output)
             }
@@ -531,9 +534,6 @@ final class ShellRunner: @unchecked Sendable {
     /// device's command list.
     private static let appBuiltins: Set<String> = ["ls", "sleep", "which"]
 
-    /// The shells whose scripts run on this shell (see `runShellScript`).
-    private static let shellNames: Set<String> = ["sh", "bash", "dash", "zsh"]
-
     /// `sleep N`: waits in short slices, so Stop and the job deadline interrupt it at once.
     private func runSleep(_ command: ShellCommand, context: ShellContext, job: ShellJob,
                           output: JobOutput) -> Int32 {
@@ -576,6 +576,13 @@ final class ShellRunner: @unchecked Sendable {
     }
 
     // MARK: shell scripts
+
+    /// Why a shell script cannot be combined with a pipe or a redirect, and what to do instead.
+    static func refuseShellScript(_ name: String, output: JobOutput) -> Int32 {
+        output.print("shell: \(name): pipes and redirects are not supported around a shell script; "
+                     + "use `\(name) file.sh` or `\(name) -c \"…\"`\n")
+        return ExitStatus.usage
+    }
 
     /// `sh`, `bash`, `dash` and `zsh`: the script named on the command line, run on this shell.
     private func runShellScript(_ command: ShellCommand, name: String, context: inout ShellContext,
@@ -630,7 +637,7 @@ final class ShellRunner: @unchecked Sendable {
     private static func canRun(_ name: String) -> Bool {
         if name.isEmpty { return false }
         if Builtins.lookup(name: name) != nil { return true }
-        if appBuiltins.contains(name) || environmentBuiltins.contains(name) || shellNames.contains(name) {
+        if appBuiltins.contains(name) || environmentBuiltins.contains(name) || ShellScript.names.contains(name) {
             return true
         }
         if OCMGitIsCommand(name) || OCMPythonIsCommand(name) { return true }

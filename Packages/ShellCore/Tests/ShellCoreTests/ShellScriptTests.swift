@@ -49,4 +49,20 @@ final class ShellScriptTests: XCTestCase {
         XCTAssertEqual(parse("sh", "-"), .file("-"))
         XCTAssertEqual(parse("sh", "-x", "-"), .file("-"))
     }
+
+    // MARK: pipelines
+
+    func testShellAtTheEndOfAPipe() {
+        XCTAssertEqual(ShellScript.atPipeEnd(of: "echo hi | sh"), "sh")
+        XCTAssertEqual(ShellScript.atPipeEnd(of: "cat s.sh | bash -s"), "bash")
+        XCTAssertEqual(ShellScript.atPipeEnd(of: "a | b |   zsh  "), "zsh")
+        // The last pipe decides, quotes and escapes are honoured, and `||` is no pipe.
+        XCTAssertEqual(ShellScript.atPipeEnd(of: "sh | grep x"), nil)
+        XCTAssertEqual(ShellScript.atPipeEnd(of: "echo '|' | wc"), nil)
+        XCTAssertEqual(ShellScript.atPipeEnd(of: "echo \\| bash"), nil)
+        XCTAssertEqual(ShellScript.atPipeEnd(of: "false || bash"), nil)
+        XCTAssertEqual(ShellScript.atPipeEnd(of: "echo hi"), nil)
+        XCTAssertEqual(ShellScript.atPipeEnd(of: "echo hi |"), nil)
+        XCTAssertEqual(ShellScript.atPipeEnd(of: "echo hi | bashful"), nil)
+    }
 }

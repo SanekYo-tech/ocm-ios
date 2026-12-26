@@ -9,6 +9,9 @@ public enum ShellScript: Equatable, Sendable {
     /// `-c` with nothing after it.
     case missingScript
 
+    /// The shells whose scripts run on this shell rather than on a separate program.
+    public static let names: Set<String> = ["sh", "bash", "dash", "zsh"]
+
     /// Reads `argv`, whose first word is the shell's own name.
     ///
     /// Options that only change how a script behaves (`-e`, `-x`, `-u`, `-l`, alone or bundled)
@@ -40,5 +43,43 @@ public enum ShellScript: Equatable, Sendable {
             index += 1
         }
         return index < argv.count ? .file(argv[index]) : .interactive
+    }
+
+    /// The shell a pipeline ends with (`… | sh`, `… | bash -s`), or nil. Quotes and escapes
+    /// are honoured, and `||` is not a pipe.
+    public static func atPipeEnd(of text: String) -> String? {
+        let characters = Array(text)
+        var inSingle = false
+        var inDouble = false
+        var lastPipe: Int?
+        var position = 0
+        while position < characters.count {
+            let character = characters[position]
+            switch character {
+            case "\\" where !inSingle:
+                position += 2
+                continue
+            case "'" where !inDouble:
+                inSingle.toggle()
+            case "\"" where !inSingle:
+                inDouble.toggle()
+            case "|" where !inSingle && !inDouble:
+                if position + 1 < characters.count, characters[position + 1] == "|" {
+                    position += 1
+                } else {
+                    lastPipe = position
+                }
+            default:
+                break
+            }
+            position += 1
+        }
+        guard let pipe = lastPipe else { return nil }
+        func isSpace(_ character: Character) -> Bool {
+            character == " " || character == "\t" || character == "\n"
+        }
+        let rest = characters[(pipe + 1)...].drop { isSpace($0) }.prefix { !isSpace($0) }
+        let word = String(rest)
+        return names.contains(word) ? word : nil
     }
 }
