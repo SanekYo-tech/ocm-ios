@@ -22,7 +22,12 @@ NSString *const BoringHTTPReasonKey = @"reason";
 /// Seconds without incoming bytes before the blocking socket gives up.
 static const int BoringReceiveTimeout = 120;
 /// Upper bound for one whole request (connect, TLS, headers and body).
-static const int BoringOverallDeadline = 600;
+/// Seconds the server has to start answering (status line and headers).
+static const int BoringHeadDeadline = 600;
+
+/// Seconds for the whole response once it started: the same bound as the paid path. A long
+/// generation may legitimately take tens of minutes; a silent peer is caught by the receive timeout.
+static const int BoringOverallDeadline = 3600;
 /// Longest wait for one address's TCP handshake.
 static const int BoringConnectTimeout = 10;
 /// Largest decoded body accepted.
@@ -520,7 +525,7 @@ NSData * _Nullable BoringHTTPPost(NSString *host,
     OCMBodyDecoder *decoder = nil;
     BOOL headerParsed = NO;
     if (!failure) {
-        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:BoringOverallDeadline];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:BoringHeadDeadline];
         NSData *separator = [@"\r\n\r\n" dataUsingEncoding:NSASCIIStringEncoding];
         NSMutableData *raw = [NSMutableData data];      // response head until it is parsed
         NSMutableData *decoded = [NSMutableData data];  // de-chunked body assembled so far
@@ -536,7 +541,8 @@ NSData * _Nullable BoringHTTPPost(NSString *host,
         for (;;) {
             if (cancellation.isCancelled) { failure = BoringCancelledError(); break; }
             if ([deadline timeIntervalSinceNow] <= 0) {
-                failure = BoringError(BoringHTTPErrorCodeTimeout, @"Сервер долго не отвечает", @"10 минут");
+                failure = BoringError(BoringHTTPErrorCodeTimeout, @"Сервер долго не отвечает",
+                                       headerParsed ? @"ответ не закончился за час" : @"сервер не начал отвечать за 10 минут");
                 break;
             }
             int got = SSL_read(ssl, buffer, sizeof(buffer));
@@ -577,6 +583,8 @@ NSData * _Nullable BoringHTTPPost(NSString *host,
                     break;
                 }
                 headerParsed = YES;
+                // The response has started: from here on it gets the full bound of the paid path.
+                deadline = [NSDate dateWithTimeIntervalSinceNow:BoringOverallDeadline];
                 deliverChunks = (code >= 200 && code < 300);
                 NSString *transferEncoding = headerMap[@"transfer-encoding"];
                 BOOL chunked = transferEncoding && [transferEncoding.lowercaseString containsString:@"chunked"];

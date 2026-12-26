@@ -174,7 +174,8 @@ final class NativeAccountModel: ObservableObject {
                 await MainActor.run { self?.handle(event) }
             }
         }
-        refresh()
+        // Keychain reads set up the securityd connection and are slow: not during the first frame.
+        DispatchQueue.main.async { [weak self] in self?.refresh() }
     }
 
     var subtitle: String {

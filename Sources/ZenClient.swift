@@ -204,6 +204,10 @@ final class ZenClient {
     private var pollInterval: UInt64 = 5
     private var catalog: [ZenModel] = ZenClient.fallbackModels
     /// Single-flight token refresh: every concurrent caller awaits the same task.
+    /// When the catalog was last requested: launch asks for it from several places at once.
+    private var catalogRequestedAt: Date?
+    private let catalogLock = NSLock()
+
     private let refreshLock = NSLock()
     private var refreshTask: Task<String?, Never>?
 
@@ -335,8 +339,32 @@ final class ZenClient {
 
     // MARK: - catalog
 
+    /// Synchronous, so no lock is held across an `await`. Claims the refresh for this caller
+    /// when the last request is older than a minute.
+    private func claimCatalogRefresh() -> Bool {
+        catalogLock.lock()
+        defer { catalogLock.unlock() }
+        if let requested = catalogRequestedAt, Date().timeIntervalSince(requested) < 60 { return false }
+        catalogRequestedAt = Date()
+        return true
+    }
+
+    private func releaseCatalogRefresh() {
+        catalogLock.lock()
+        catalogRequestedAt = nil
+        catalogLock.unlock()
+    }
+
+    /// Re-reads the model catalog. Launch asks for it from several places at once: they share one
+    /// request, and a failed fetch can be retried right away.
     func refreshCatalog() async {
-        guard let url = URL(string: "https://opencode.ai/inference/v1/models") else { return }
+        guard claimCatalogRefresh() else { return }
+        if !(await fetchCatalog()) { releaseCatalogRefresh() }
+    }
+
+    /// `false` when the catalog could not be read; the previous list stays in use then.
+    private func fetchCatalog() async -> Bool {
+        guard let url = URL(string: "https://opencode.ai/inference/v1/models") else { return false }
         var req = URLRequest(url: url)
         req.timeoutInterval = 20
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -344,7 +372,7 @@ final class ZenClient {
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let rows = obj["data"] as? [[String: Any]] else { return }
+                  let rows = obj["data"] as? [[String: Any]] else { return false }
             var parsed: [ZenModel] = []
             for row in rows {
                 guard let id = row["id"] as? String,
@@ -365,10 +393,12 @@ final class ZenClient {
                 parsed.append(ZenModel(id: id, name: name, context: context, maxOutput: output,
                                        free: priceIn == 0 && priceOut == 0, tools: tools, reasoning: reasoning))
             }
-            guard !parsed.isEmpty else { return }
+            guard !parsed.isEmpty else { return false }
             mergeCatalog(parsed)
+            return true
         } catch {
             // offline: fallback list stays
+            return false
         }
     }
 
