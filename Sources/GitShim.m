@@ -2322,10 +2322,11 @@ NSDictionary<NSString *, NSString *> *OCMGitProjectFacts(NSString *cwd) {
     }
 
     // The id the official client stored next to the repository's shared metadata.
-    // git2/repository.h: GIT_EXTERN(const char *) git_repository_item_path(const git_repository *repo, git_repository_item_t item);
-    const char *commonPath = git_repository_item_path(repo, GIT_REPOSITORY_ITEM_COMMONDIR);
-    if (commonPath) {
-        NSString *file = [[NSString stringWithUTF8String:commonPath] stringByAppendingPathComponent:@"opencode"];
+    // git2/repository.h: GIT_EXTERN(int) git_repository_item_path(git_buf *out, git_repository *repo, git_repository_item_t item); GIT_EXTERN(void) git_buf_dispose(git_buf *buffer);
+    git_buf common;
+    memset(&common, 0, sizeof(common));
+    if (git_repository_item_path(&common, repo, GIT_REPOSITORY_ITEM_COMMONDIR) == 0 && common.ptr) {
+        NSString *file = [[NSString stringWithUTF8String:common.ptr] stringByAppendingPathComponent:@"opencode"];
         NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:file];
         NSData *data = handle ? [handle readDataOfLength:256] : nil;
         if (handle) [handle closeFile];
@@ -2334,6 +2335,7 @@ NSDictionary<NSString *, NSString *> *OCMGitProjectFacts(NSString *cwd) {
             stored = [stored stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
             if (stored.length > 0) facts[@"cached"] = stored;
         }
+        git_buf_dispose(&common);
     }
 
     NSString *root = firstRootCommit(repo);
