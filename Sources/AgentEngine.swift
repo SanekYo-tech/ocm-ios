@@ -1309,7 +1309,7 @@ final class AgentEngine {
         let limit = max(1, min(input["limit"] as? Int ?? 2000, 5000))
         let slice = lines.dropFirst(offset - 1).prefix(limit)
         // The schema promises 2000 characters per line.
-        var out = slice.enumerated().map { pair -> String in
+        let out = slice.enumerated().map { pair -> String in
             let line = pair.element
             let content = line.count > 2000 ? "\(line.prefix(2000))…[строка обрезана: \(line.count) символов]" : String(line)
             return "\(offset + pair.offset)|\(content)"
