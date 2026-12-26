@@ -75,7 +75,7 @@ final class UnifiedDiffTests: XCTestCase {
                   " line 1", " line 2", "-line 3", "+LINE 3", " line 4", " line 5", " line 6",
                   "-line 7", "+LINE 7", " line 8", " line 9", " line 10")),
             ("changed lines next to each other", ten, adjacent,
-             text("--- a/f.txt", "+++ b/f.txt", "@@ -2,7 +2,7 @@",
+             text("--- a/f.txt", "+++ b/f.txt", "@@ -2,8 +2,8 @@",
                   " line 2", " line 3", " line 4", "-line 5", "-line 6", "+LINE 5", "+LINE 6",
                   " line 7", " line 8", " line 9")),
             ("a single line has no count", "a\n", "b\n",
@@ -171,7 +171,7 @@ final class UnifiedDiffTests: XCTestCase {
         XCTAssertEqual(limited, text("--- a/f.txt", "+++ b/f.txt",
                                     "@@ -1,5 +1,5 @@", " line 1", "-line 2", "+changed",
                                     " line 3", " line 4", " line 5",
-                                    "@@ -9,5 +9,5 @@", " line 9", " line 10", " line 11",
+                                    "@@ -9,7 +9,7 @@", " line 9", " line 10", " line 11",
                                     "-line 12", "+changed", " line 13", " line 14", " line 15",
                                     "…[diff обрезан: показаны первые 2 блоков из 4]"))
     }
@@ -207,7 +207,7 @@ final class UnifiedDiffTests: XCTestCase {
         let new = "func привет() {\n    print(\"🌍🌍\")\n}\n"
         let diff = UnifiedDiff.make(old: old, new: new, path: "Папка/Источник.swift")!
         let expected = text("--- a/Папка/Источник.swift", "+++ b/Папка/Источник.swift", "@@ -1,3 +1,3 @@",
-                            " func привет() {", "-    print(\"🌍\")", "+    print(\"🌍🌍\")", "}")
+                            " func привет() {", "-    print(\"🌍\")", "+    print(\"🌍🌍\")", " }")
         XCTAssertEqual(diff, expected)
         XCTAssertEqual(Array(diff.utf8), Array(expected.utf8))
     }
@@ -215,8 +215,12 @@ final class UnifiedDiffTests: XCTestCase {
     func testLinesCompareByBytes() {
         // The same grapheme spelled two ways differs in the file, so it is a change.
         XCTAssertEqual(UnifiedDiff.stats(old: "cafe\u{301}\n", new: "caf\u{E9}\n"), .init(additions: 1, deletions: 1))
-        let diff = UnifiedDiff.make(old: "a\u{301}\n", new: "\u{E9}\n", path: "x")!
-        XCTAssertEqual(Array(diff.utf8), Array("-a\u{301}\n+\u{E9}\n".utf8))
+        // Built at run time: the compiler may normalise a literal to NFC.
+        let decomposed = "a" + "\u{301}"
+        XCTAssertEqual(Array(decomposed.utf8), [97, 204, 129])
+        let diff = UnifiedDiff.make(old: decomposed + "\n", new: "\u{E9}\n", path: "x")!
+        XCTAssertEqual(diff, "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-\(decomposed)\n+\u{E9}\n")
+        XCTAssertEqual(Array(Array(diff.utf8).suffix(10)), [45, 97, 204, 129, 10, 43, 195, 169, 10])
     }
 
     func testPathIsUsedAsGiven() {
