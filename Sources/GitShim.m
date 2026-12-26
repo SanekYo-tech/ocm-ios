@@ -738,6 +738,11 @@ static void fastForward(git_repository *repo, git_annotated_commit *their, BOOL 
                 if (transfer.conflicts.count > 0) refuseOverwrite(transfer.conflicts, out);
                 else fail(out, lastGitError());
             } else {
+                // libgit2 1.1.0 writes MERGE_HEAD, MERGE_MSG and MERGE_MODE before it looks at
+                // the analysis, so a fast-forward would leave a merge "in progress" behind, and
+                // every later pull would refuse to start. A fast-forward has no merge state.
+                // git2/repository.h: GIT_EXTERN(int) git_repository_state_cleanup(git_repository *repo);
+                git_repository_state_cleanup(repo);
                 [out appendFormat:@"Updating %@..%@\nFast-forward\n", unborn ? @"0000000" : shortOID(&oldOid), shortOID(newOid)];
                 if (!noStat) printDiffStat(repo, oldTree, newTree, out);
             }
@@ -1099,11 +1104,16 @@ static void runPush(git_repository *repo, NSArray<NSString *> *args, NSMutableSt
         if (gCancel || rc == GIT_EUSER) {
             errorLine(out, @"push cancelled");
         } else if (rc == GIT_ENONFASTFORWARD) {
-            // Refused here, before anything was sent: the remote has commits this copy lacks.
-            [out appendFormat:@"To %@\n ! [rejected]        %@ -> %@ (non-fast-forward)\n", url, branchName, branchName];
+            // Refused here, before anything was sent. The two cases get git's own words.
+            BOOL unknown = [lastGitError() containsString:@"not present locally"];
+            [out appendFormat:@"To %@\n ! [rejected]        %@ -> %@ (%@)\n", url, branchName, branchName,
+             unknown ? @"fetch first" : @"non-fast-forward"];
             errorLine(out, [NSString stringWithFormat:@"failed to push some refs to '%@'", url]);
-            [out appendFormat:@"hint: %@\n", lastGitError()];
-            [out appendString:@"hint: the remote branch has commits this copy does not have; fetch first, and if the histories have diverged reconcile them on another machine (rebase is not supported on iOS)\n"];
+            if (unknown) {
+                [out appendString:@"hint: Updates were rejected because the remote contains work that you do not have locally. This is usually caused by another repository pushing to the same ref. If you want to integrate the remote changes, use 'git pull' before pushing again.\n"];
+            } else {
+                [out appendString:@"hint: Updates were rejected because the tip of your current branch is behind its remote counterpart. Integrate the remote changes (e.g. 'git pull') before pushing again. Rebase and merge commits are not supported on iOS.\n"];
+            }
         } else if (rc != 0) {
             transferFailed(@"push", rc, transfer, url);
         } else {
