@@ -490,7 +490,6 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         NSString *failure = nil;
         NSDate *killStartedAt = nil;
         NSDate *startedAt = nil;
-        BOOL (^stopRequested)(void) = nil;
         int exitCode = 0;
         int systemResult = 0;
         int pid = 0;
@@ -613,11 +612,6 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         systemResult = ios_system(command.UTF8String ?: "");
         pthread_t last = ios_getLastThreadId();
         pthread_t stage = (last != previousLast && (intptr_t)last > 0) ? last : 0;
-        // A caller that passes no `shouldKill` still gets a bound: the longest a job may run
-        // plus the grace, so one runaway command never holds the console for good.
-        stopRequested = shouldKill ?: ^BOOL {
-            return -[startedAt timeIntervalSinceNow] > kOCMDefaultCommandLimit;
-        };
 
         // `joinMainThread` is off, so ios_system returns at once. Completion follows the contract
         // of ios_waitpid (libc_replacement.c): ios_getThreadId is -1 until the thread starts,
@@ -627,7 +621,11 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
         for (;;) {
             pthread_t running = ios_getThreadId(pid);
             if (running == 0 && (stage == 0 || ios_getLastThreadId() == 0)) break;
-            if (stopRequested()) {
+            // A caller that passes no `shouldKill` still gets a bound, the longest a job may
+            // run, so one runaway command never holds the console for good.
+            BOOL stop = (shouldKill != nil) ? shouldKill()
+                                            : (-[startedAt timeIntervalSinceNow] > kOCMDefaultCommandLimit);
+            if (stop) {
                 if (killStartedAt == nil) killStartedAt = [NSDate date];
                 // One cancellation per thread, aimed at a thread this command owns and only once
                 // that thread exists: the root's, and the stage's once the root is gone. ios_kill()
