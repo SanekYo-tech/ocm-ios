@@ -2,7 +2,9 @@ name: Simulator tests
 
 on:
   push:
-    branches: [main, 'refactor/**']
+    # A branch is tested only when asked: push the commit to a `check/*` branch, or run
+    # the workflow by hand. The suite runs on every push to main.
+    branches: [main, 'check/**']
     paths:
       - 'Sources/**'
       - 'Packages/**'

@@ -2,7 +2,9 @@ name: Build iOS IPA
 
 on:
   push:
-    branches: [main, 'refactor/**']
+    # A branch builds only when asked: push the commit to a `check/*` branch, or run the
+    # workflow by hand from the Actions page. Every push to main builds and publishes.
+    branches: [main, 'check/**']
     paths-ignore: ['**/*.md', 'LICENSE', '.gitignore']
   pull_request:
   workflow_dispatch:
