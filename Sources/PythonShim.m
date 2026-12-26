@@ -813,6 +813,11 @@ static NSString *initializePython(void) {
     setenv("PYTHONHOME", home.fileSystemRepresentation, 1);
     setenv("PYTHONPATH", lib.fileSystemRepresentation, 1);
     setenv("PYTHONIOENCODING", "utf-8", 1);
+    // The bundle is read-only: without a cache prefix every launch parses and compiles the
+    // stdlib again. The cache lives in Caches, so iOS may purge it and it is simply rebuilt.
+    NSString *pycache = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES)
+                            .firstObject stringByAppendingPathComponent:@"ocm-pycache"];
+    setenv("PYTHONPYCACHEPREFIX", pycache.fileSystemRepresentation, 1);
 
     wchar_t *whome = pDecode(home.fileSystemRepresentation, NULL);
     wchar_t *wprog = pDecode("python3", NULL);

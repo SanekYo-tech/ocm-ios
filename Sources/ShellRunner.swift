@@ -563,7 +563,8 @@ final class ShellRunner: @unchecked Sendable {
             output.print(failure)
             return result.exitCode
         }
-        output.print(ShellRunner.text(from: result))
+        // The caller already saw these bytes live through the stream; keep them for the result only.
+        output.record(ShellRunner.text(from: result))
         return result.exitCode
     }
 
@@ -630,6 +631,21 @@ final class JobOutput: @unchecked Sendable {
         }
         lock.unlock()
         onOutput?(piece)
+    }
+
+    /// Adds a command's output to the script output without forwarding it: used when the same text
+    /// was already streamed to the caller byte by byte, so nothing is delivered twice.
+    func record(_ piece: String) {
+        guard !piece.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return }
+        text += piece
+        estimatedCount += piece.count
+        if estimatedCount > 2 * (JobOutput.head + JobOutput.tail) {
+            text = OutputPolicy.cap(text, head: JobOutput.head, tail: JobOutput.tail)
+            estimatedCount = text.count
+        }
     }
 
     /// The bounded whole; nothing is accepted afterwards.

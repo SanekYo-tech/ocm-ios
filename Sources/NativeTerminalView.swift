@@ -1,3 +1,4 @@
+import ShellCore
 import SwiftUI
 import UIKit
 
@@ -33,12 +34,19 @@ final class TerminalScreenModel: ObservableObject, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Shows what has arrived and stops collecting; the job's final text is printed in full instead.
+    /// Shows everything that has arrived, keeps the last line even without a newline, and stops
+    /// collecting. The streamed text is the only copy printed: the job's final text is not shown again.
     func close() {
-        flush()
         lock.lock()
         accepting = false
+        let text = pending
+        pending = ""
+        flushScheduled = false
         lock.unlock()
+        let whole = liveText + text
+        var parts = whole.components(separatedBy: "\n")
+        if whole.isEmpty || whole.hasSuffix("\n") { parts.removeLast() }
+        append(parts, kind: .output)
         liveText = ""
     }
 
@@ -386,9 +394,15 @@ struct NativeTerminalView: View {
         }
     }
 
+    /// The output itself was streamed while the job ran; only the notices the shell adds after the
+    /// last command and the exit status are printed here.
     private func show(_ result: ShellResult) {
-        var text = result.output
-        if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
+        var text = ""
+        if result.killed {
+            text += OutputPolicy.killedNotice() + "\n"
+        } else if result.timedOut {
+            text += OutputPolicy.timeoutNotice() + "\n"
+        }
         if result.code != 0, !result.killed, !result.timedOut { text += "[код \(result.code)]\n" }
         screen.print(text)
         screen.append([prompt], kind: .input)
