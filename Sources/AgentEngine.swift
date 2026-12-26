@@ -909,7 +909,10 @@ final class AgentEngine {
 
                     let outcome: ToolOutcome
                     if let parsed {
-                        outcome = await executeTool(name: call.name, input: parsed, sessionID: sessionID,
+                        // The official client names its shell tool `shell` and passes `path` to its
+                        // file tools; the engine has one shape for them, whatever the model was given.
+                        let tool = Self.canonicalTool(call.name)
+                        outcome = await executeTool(name: tool, input: Self.canonicalInput(tool, parsed), sessionID: sessionID,
                                                     readOnly: plan, disabled: disabled, rules: rules,
                                                     messageID: assistantID, partID: partID)
                     } else {
@@ -965,15 +968,8 @@ final class AgentEngine {
                 }
                 let message: String
                 if let ze = error as? ZenError {
-                    if ze.status == 401 {
-                        message = "Нужен вход в аккаунт OpenCode или API-ключ. Откройте Настройки → Аккаунт opencode."
-                    } else if ze.status == 403 && ze.message.lowercased().contains("free") {
-                        message = "Это бесплатная модель. Console разрешает их только официальному OpenCode. Выберите платную модель или ключ Go."
-                    } else if ze.isQuota {
-                        message = "Лимит этой модели/аккаунта. С API-ключом выбирайте платную модель: бесплатные работают только в официальном OpenCode. Для ключа Go приложение само пробует /inference/go; при нулевом балансе пополните Console."
-                    } else {
-                        message = ze.message
-                    }
+                    // Sorted the way the official client sorts it, with the fix each kind asks for.
+                    message = ze.userMessage(model: modelID)
                 } else {
                     message = shortError(error)
                 }
@@ -1417,7 +1413,7 @@ final class AgentEngine {
         case "bash":
             return [commandResource(input["command"] as? String ?? "")]
         case "read", "write", "edit", "delete":
-            return [relativeResource(input["filePath"] as? String)].compactMap { $0 }
+            return [relativeResource((input["filePath"] as? String) ?? (input["path"] as? String))].compactMap { $0 }
         case "list", "mkdir":
             return [relativeResource(input["path"] as? String ?? ".")].compactMap { $0 }
         case "move":
@@ -1759,39 +1755,20 @@ final class AgentEngine {
         }
     }
 
-    private func toolSchemas(readOnly: Bool, disabled: Set<String>) -> [[String: Any]] {
-        func fn(_ name: String, _ desc: String, _ props: [String: Any], _ required: [String]) -> [String: Any] {
-            ["type": "function", "function": [
-                "name": name, "description": desc,
-                "parameters": ["type": "object", "properties": props, "required": required]
-            ]]
-        }
-        let str: [String: Any] = ["type": "string"]
-        let int: [String: Any] = ["type": "integer"]
-        let bool: [String: Any] = ["type": "boolean"]
-        let todoItem: [String: Any] = ["type": "object"]
-        let todoSchema: [String: Any] = ["type": "array", "items": todoItem]
-        var tools: [[String: Any]] = [
-            fn("read", "Прочитать текстовый файл. offset/limit — номера строк.", ["filePath": str, "offset": int, "limit": int], ["filePath"]),
-            fn("list", "Показать содержимое папки.", ["path": str], []),
-            fn("grep", "Найти regex в текстовых файлах.", ["pattern": str, "path": str], ["pattern"]),
-            fn("glob", "Найти файлы по glob-шаблону (например **/*.swift).", ["pattern": str], ["pattern"]),
-            fn("webfetch", "Загрузить текст по URL.", ["url": str], ["url"]),
-            fn("todowrite", "Обновить список задач сессии.", ["todos": todoSchema], ["todos"])
-        ]
-        if !readOnly {
-            tools.insert(fn("bash", "Выполнить Unix-команду в рабочей папке. Доступны ls, cat, grep, sed, awk, find, sort, uniq, wc, diff, cp, mv, rm, mkdir, tar, git (init/status/add/reset/commit/log/diff/branch/checkout/switch/rev-parse/remote/config/clone/fetch/pull/push) и python3 (без pip). Нет node, npm и компиляторов. timeout — лимит выполнения в миллисекундах (от 5 секунд до 10 минут).", ["command": str, "workdir": str, "timeout": int], ["command"]), at: 0)
-            tools.append(fn("write", "Создать или полностью перезаписать файл.", ["filePath": str, "content": str], ["filePath", "content"]))
-            tools.append(fn("edit", "Заменить точную строку oldString на newString в файле.", ["filePath": str, "oldString": str, "newString": str, "replaceAll": bool], ["filePath", "oldString", "newString"]))
-            tools.append(fn("delete", "Удалить файл или папку внутри workspace.", ["filePath": str], ["filePath"]))
-            tools.append(fn("move", "Переместить/переименовать файл.", ["from": str, "to": str], ["from", "to"]))
-            tools.append(fn("mkdir", "Создать папку.", ["path": str], ["path"]))
-        }
-        return tools.filter { item in
-            guard let fn = item["function"] as? [String: Any],
-                  let name = fn["name"] as? String else { return true }
-            return !disabled.contains(name)
-        }
+    /// The engine's name for a tool the model was offered: the official client's `shell` is
+    /// this app's `bash`.
+    static func canonicalTool(_ name: String) -> String {
+        name == "shell" ? "bash" : name
+    }
+
+    /// The arguments in the engine's shape: the official file tools pass `path` where the
+    /// app's own schema says `filePath`.
+    static func canonicalInput(_ name: String, _ input: [String: Any]) -> [String: Any] {
+        guard ["read", "write", "edit", "delete"].contains(name), input["filePath"] == nil,
+              let path = input["path"] as? String else { return input }
+        var copy = input
+        copy["filePath"] = path
+        return copy
     }
 
     /// Files that define the agent's own permissions: no write-class tool may touch them.
@@ -1856,7 +1833,10 @@ final class AgentEngine {
             }.joined(separator: "\n")
             return ToolOutcome(output: text.isEmpty ? "(пусто)" : text, metadata: ["count": items.count], error: nil)
         case "grep":
-            let pattern = input["pattern"] as? String ?? ""
+            // The official schema also has `literal` and `caseSensitive`.
+            var pattern = input["pattern"] as? String ?? ""
+            if input["literal"] as? Bool == true { pattern = NSRegularExpression.escapedPattern(for: pattern) }
+            if input["caseSensitive"] as? Bool == false { pattern = "(?i)" + pattern }
             let path = input["path"] as? String ?? "."
             let include = input["include"] as? String ?? ""
             let hits: [[String: Any]]
@@ -1920,6 +1900,17 @@ final class AgentEngine {
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
                 return ToolOutcome(output: "Создана папка \(AgentPaths.relative(url))", metadata: nil, error: nil)
             } catch { return ToolOutcome(output: "", metadata: nil, error: shortError(error)) }
+        case "question":
+            // The official tool waits for the user's answers; this app has no form to answer in.
+            let questions = (input["questions"] as? [[String: Any]] ?? []).compactMap { $0["question"] as? String }
+            let list = questions.isEmpty ? "" : "\n" + questions.map { "- \($0)" }.joined(separator: "\n")
+            return ToolOutcome(output: "", metadata: nil,
+                               error: "Здесь пользователь не отвечает на вопросы во время работы. " +
+                                      "Продолжайте с разумными допущениями и перечислите их в ответе." + list)
+        case "skill", "subagent", "websearch", "execute":
+            return ToolOutcome(output: "", metadata: nil,
+                               error: "Инструмент \(name) в этом приложении недоступен. Пользуйтесь теми, что есть: " +
+                                      "read, glob, grep, shell, webfetch, write, edit.")
         default:
             return ToolOutcome(output: "", metadata: nil, error: "Неизвестный инструмент: \(name)")
         }

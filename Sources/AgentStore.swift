@@ -154,30 +154,36 @@ func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
 private let opencodeIDLock = NSLock()
 private var opencodeIDTimestamp: UInt64 = 0
+// The millisecond the current id is stamped with: it runs ahead of the real time once a
+// millisecond mints more ids than the 12-bit counter holds.
+private var opencodeIDTime: UInt64 = 0
 private var opencodeIDCounter: UInt64 = 0
 
-private func hexPadded(_ value: UInt64, _ width: Int) -> String {
-    let digits = String(value, radix: 16)
-    return digits.count >= width ? digits : String(repeating: "0", count: width - digits.count) + digits
-}
-
+/// `Identifier.create` of the official client: six bytes of the millisecond stamp with a
+/// 12-bit counter (bitwise inverted when descending, so ids sort newest first), then 14
+/// random characters of the base-62 alphabet.
 private func opencodeIdentifier(descending: Bool) -> String {
     opencodeIDLock.lock()
     defer { opencodeIDLock.unlock() }
-    // The whole millisecond timestamp (48 bits) leads, so ids never wrap and sort by time.
     let timestamp = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
-    if timestamp != opencodeIDTimestamp {
-        opencodeIDTimestamp = timestamp
+    if timestamp < opencodeIDTimestamp || timestamp > opencodeIDTime {
+        opencodeIDTime = timestamp
+        opencodeIDCounter = 0
+    }
+    opencodeIDTimestamp = timestamp
+    if opencodeIDCounter == 0xfff {
+        opencodeIDTime += 1
         opencodeIDCounter = 0
     }
     opencodeIDCounter &+= 1
-    // 12 hex chars of time + 4 hex chars of counter + 10 random chars = the same length as before.
-    let value = (descending ? ~timestamp : timestamp) & 0xffff_ffff_ffff
-    var counter = opencodeIDCounter & 0xffff
-    if descending { counter = ~counter & 0xffff }
-    var result = hexPadded(value, 12) + hexPadded(counter, 4)
+    let current = (opencodeIDTime << 12) | opencodeIDCounter
+    let value = descending ? ~current : current
+    var result = ""
+    for shift in stride(from: 40, through: 0, by: -8) {
+        result += String(format: "%02x", (value >> UInt64(shift)) & 0xff)
+    }
     let alphabet = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
-    for _ in 0..<10 {
+    for _ in 0..<14 {
         result.append(alphabet[Int.random(in: 0..<alphabet.count)])
     }
     return result

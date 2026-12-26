@@ -85,16 +85,16 @@ static NSString *BoringHTTPCodeName(BoringHTTPErrorCode code) {
     return @"Unknown";
 }
 
-/// Opens a TCP connection to `host:443`, trying every resolved address for at
+/// Opens a TCP connection to `host:port`, trying every resolved address for at
 /// most `BoringConnectTimeout` seconds. The returned socket is blocking again
 /// and bounded by `BoringReceiveTimeout` receive/send timeouts.
-static int BoringConnect(NSString *host, NSError **failure) {
+static int BoringConnect(NSString *host, UInt16 port, NSError **failure) {
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo *result = NULL;
-    int rc = getaddrinfo(host.UTF8String, "443", &hints, &result);
+    int rc = getaddrinfo(host.UTF8String, [NSString stringWithFormat:@"%u", port].UTF8String, &hints, &result);
     if (rc != 0 || !result) {
         if (result) freeaddrinfo(result);
         if (failure) {
@@ -406,6 +406,46 @@ static BOOL BoringParseHead(NSData *head, NSInteger *code, NSString **statusText
 
 #pragma mark - Request
 
+NSString *BoringHTTPRequestHead(NSString *host,
+                                 NSString *path,
+                                 NSDictionary<NSString *, NSString *> *headers,
+                                 NSUInteger bodyLength) {
+    // The client's own fields in the order Bun's `fetch` sends them for the official client
+    // (read off the wire): the caller's headers first, sorted by name among the `x-` ones.
+    static NSArray<NSString *> *const order = @[
+        @"Authorization", @"Content-Type", @"User-Agent", @"b3", @"traceparent",
+        @"x-opencode-client", @"x-opencode-project", @"x-opencode-session",
+        @"x-opencode-session-id", @"x-session-affinity", @"x-session-id"
+    ];
+    NSMutableString *request = [NSMutableString string];
+    [request appendFormat:@"POST %@ HTTP/1.1\r\n", path];
+    NSMutableSet<NSString *> *sent = [NSMutableSet set];
+    NSString *accept = nil;
+    for (NSString *key in headers) {
+        if ([key caseInsensitiveCompare:@"Accept"] == NSOrderedSame) accept = headers[key];
+    }
+    for (NSString *key in order) {
+        NSString *value = headers[key];
+        if (!value) continue;
+        [request appendFormat:@"%@: %@\r\n", key, value];
+        [sent addObject:key];
+    }
+    for (NSString *key in headers) {
+        if ([sent containsObject:key]) continue;
+        if ([key caseInsensitiveCompare:@"Accept"] == NSOrderedSame ||
+            [key caseInsensitiveCompare:@"Host"] == NSOrderedSame ||
+            [key caseInsensitiveCompare:@"Connection"] == NSOrderedSame ||
+            [key caseInsensitiveCompare:@"Content-Length"] == NSOrderedSame) continue;
+        [request appendFormat:@"%@: %@\r\n", key, headers[key]];
+    }
+    // Then what `fetch` adds itself. This transport reads one response and closes, so it says so.
+    [request appendString:@"Connection: close\r\n"];
+    [request appendFormat:@"Accept: %@\r\n", accept ?: @"*/*"];
+    [request appendFormat:@"Host: %@\r\n", host];
+    [request appendFormat:@"Content-Length: %lu\r\n\r\n", (unsigned long)bodyLength];
+    return request;
+}
+
 NSData * _Nullable BoringHTTPPost(NSString *host,
                                   NSString *path,
                                   NSDictionary<NSString *, NSString *> *headers,
@@ -415,13 +455,27 @@ NSData * _Nullable BoringHTTPPost(NSString *host,
                                   NSInteger *status,
                                   NSDictionary * _Nullable * _Nullable responseHeaders,
                                   NSError **error) {
+    return BoringHTTPPostToPort(443, host, path, headers, body, cancellation, onChunk,
+                                status, responseHeaders, error);
+}
+
+NSData * _Nullable BoringHTTPPostToPort(UInt16 port,
+                                        NSString *host,
+                                        NSString *path,
+                                        NSDictionary<NSString *, NSString *> *headers,
+                                        NSData *body,
+                                        BoringHTTPCancellation * _Nullable cancellation,
+                                        void (^ _Nullable onChunk)(NSData *chunk),
+                                        NSInteger *status,
+                                        NSDictionary * _Nullable * _Nullable responseHeaders,
+                                        NSError **error) {
     NSError *failure = nil;
     NSData *result = nil;
     NSInteger code = 0;
     NSString *statusText = nil;
     NSDictionary *headerMap = nil;
 
-    int fd = BoringConnect(host, &failure);
+    int fd = BoringConnect(host, port, &failure);
     if (fd >= 0 && cancellation && ![cancellation ocm_attachFD:fd]) {
         failure = BoringCancelledError();
     }
@@ -494,28 +548,7 @@ NSData * _Nullable BoringHTTPPost(NSString *host,
     }
 
     if (!failure) {
-        NSMutableString *request = [NSMutableString string];
-        [request appendFormat:@"POST %@ HTTP/1.1\r\n", path];
-        [request appendFormat:@"Host: %@\r\n", host];
-        NSArray<NSString *> *preferred = @[
-            @"Authorization", @"Content-Type", @"User-Agent",
-            @"x-opencode-client", @"x-opencode-project", @"x-opencode-request",
-            @"x-opencode-session", @"x-opencode-session-id", @"Accept"
-        ];
-        NSMutableSet<NSString *> *sent = [NSMutableSet set];
-        for (NSString *key in preferred) {
-            NSString *value = headers[key];
-            if (!value) continue;
-            [request appendFormat:@"%@: %@\r\n", key, value];
-            [sent addObject:key];
-        }
-        for (NSString *key in headers) {
-            if ([sent containsObject:key]) continue;
-            [request appendFormat:@"%@: %@\r\n", key, headers[key]];
-        }
-        [request appendFormat:@"Content-Length: %lu\r\n", (unsigned long)body.length];
-        [request appendString:@"Connection: close\r\n\r\n"];
-        NSData *head = [request dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *head = [BoringHTTPRequestHead(host, path, headers, body.length) dataUsingEncoding:NSUTF8StringEncoding];
 
         ERR_clear_error();
         for (NSData *part in @[head, body]) {

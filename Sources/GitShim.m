@@ -2273,3 +2273,74 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
     git_repository_free(repo);
     return out;
 }
+
+// MARK: - project facts
+
+// The lexically first root commit of HEAD's history, as `git rev-list --max-parents=0 HEAD`
+// names it. Reverse topological order yields every root before any commit that has a parent,
+// so the walk stops at the first one that does.
+static NSString *firstRootCommit(git_repository *repo) {
+    git_revwalk *walk = NULL;
+    // git2/revwalk.h: GIT_EXTERN(int) git_revwalk_new(git_revwalk **walker, git_repository *repo); GIT_EXTERN(void) git_revwalk_sorting(git_revwalk *walk, unsigned int sort_mode);
+    if (git_revwalk_new(&walk, repo) != 0 || !walk) return nil;
+    git_revwalk_sorting(walk, GIT_SORT_TOPOLOGICAL | GIT_SORT_REVERSE);
+    NSString *root = nil;
+    // An unborn HEAD has no history: that is not an error, there is simply no root.
+    // git2/revwalk.h: GIT_EXTERN(int) git_revwalk_push_head(git_revwalk *walk);
+    if (git_revwalk_push_head(walk) == 0) {
+        git_oid oid;
+        // git2/revwalk.h: GIT_EXTERN(int) git_revwalk_next(git_oid *out, git_revwalk *walk);
+        while (git_revwalk_next(&oid, walk) == 0) {
+            // git2/commit.h: GIT_EXTERN(int) git_commit_lookup(git_commit **out, git_repository *repo, const git_oid *id); GIT_EXTERN(unsigned int) git_commit_parentcount(git_commit *commit); GIT_EXTERN(void) git_commit_free(git_commit *commit);
+            git_commit *commit = NULL;
+            if (git_commit_lookup(&commit, repo, &oid) != 0 || !commit) break;
+            unsigned int parents = git_commit_parentcount(commit);
+            git_commit_free(commit);
+            if (parents > 0) break;
+            NSString *hex = oidString(&oid);
+            if (!root || [hex compare:root] == NSOrderedAscending) root = hex;
+        }
+    }
+    // git2/revwalk.h: GIT_EXTERN(void) git_revwalk_free(git_revwalk *walk);
+    git_revwalk_free(walk);
+    return root;
+}
+
+NSDictionary<NSString *, NSString *> *OCMGitProjectFacts(NSString *cwd) {
+    ensureGit();
+    NSMutableDictionary<NSString *, NSString *> *facts = [NSMutableDictionary dictionary];
+    if (gInitError) return facts;
+    git_repository *repo = openRepo(cwd);
+    if (!repo) return facts;
+
+    // git2/remote.h: GIT_EXTERN(int) git_remote_lookup(git_remote **out, git_repository *repo, const char *name); GIT_EXTERN(const char *) git_remote_url(const git_remote *remote); GIT_EXTERN(void) git_remote_free(git_remote *remote);
+    git_remote *origin = NULL;
+    if (git_remote_lookup(&origin, repo, "origin") == 0 && origin) {
+        const char *url = git_remote_url(origin);
+        if (url) facts[@"origin"] = [NSString stringWithUTF8String:url];
+        git_remote_free(origin);
+    }
+
+    // The id the official client stored next to the repository's shared metadata.
+    // git2/repository.h: GIT_EXTERN(int) git_repository_item(git_buf *buffer, git_repository *repo, git_repository_item_t item); GIT_EXTERN(void) git_buf_dispose(git_buf *buffer);
+    git_buf common;
+    memset(&common, 0, sizeof(common));
+    if (git_repository_item(&common, repo, GIT_REPOSITORY_ITEM_COMMONDIR) == 0 && common.ptr) {
+        NSString *file = [[NSString stringWithUTF8String:common.ptr] stringByAppendingPathComponent:@"opencode"];
+        NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:file];
+        NSData *data = handle ? [handle readDataOfLength:256] : nil;
+        if (handle) [handle closeFile];
+        if (data.length > 0) {
+            NSString *stored = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            stored = [stored stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (stored.length > 0) facts[@"cached"] = stored;
+        }
+        git_buf_dispose(&common);
+    }
+
+    NSString *root = firstRootCommit(repo);
+    if (root) facts[@"root"] = root;
+
+    git_repository_free(repo);
+    return facts;
+}

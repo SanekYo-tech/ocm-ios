@@ -28,8 +28,8 @@ extern NSString *const BoringHTTPReasonKey;
 - (void)cancel;
 @end
 
-/// Minimal HTTP/1.1 client using BoringSSL with the exact ClientHello
-/// shape used by Bun/OpenCode. This is only used for free-tier requests.
+/// Minimal HTTP/1.1 client using BoringSSL with the ClientHello of the official client's
+/// runtime (Bun): the default cipher list and groups, OCSP and SCT, ALPN `http/1.1` alone.
 ///
 /// On failure returns nil and fills `error`. `responseHeaders`, when given,
 /// receives the response headers with lower-cased names. `onChunk`, when given,
@@ -44,5 +44,25 @@ NSData * _Nullable BoringHTTPPost(NSString *host,
                                   NSInteger *status,
                                   NSDictionary * _Nullable * _Nullable responseHeaders,
                                   NSError **error);
+
+/// The same request to `host:port`; `BoringHTTPPost` is this with port 443.
+NSData * _Nullable BoringHTTPPostToPort(UInt16 port,
+                                        NSString *host,
+                                        NSString *path,
+                                        NSDictionary<NSString *, NSString *> *headers,
+                                        NSData *body,
+                                        BoringHTTPCancellation * _Nullable cancellation,
+                                        void (^ _Nullable onChunk)(NSData *chunk),
+                                        NSInteger *status,
+                                        NSDictionary * _Nullable * _Nullable responseHeaders,
+                                        NSError **error);
+
+/// The request head `BoringHTTPPost` sends for `headers`: the request line, the client's
+/// own fields in the order Bun's `fetch` sends them, then `Connection`, `Accept`, `Host`
+/// and `Content-Length`.
+NSString *BoringHTTPRequestHead(NSString *host,
+                                 NSString *path,
+                                 NSDictionary<NSString *, NSString *> *headers,
+                                 NSUInteger bodyLength);
 
 NS_ASSUME_NONNULL_END

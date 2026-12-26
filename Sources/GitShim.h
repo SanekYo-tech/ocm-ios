@@ -15,4 +15,9 @@ int OCMGitLastExit(void);
 /// progress callback aborts with "<command> cancelled". Safe from any thread.
 void OCMGitCancel(void);
 
+/// What the official client's `Project.resolve` reads from the repository containing `cwd`:
+/// `origin` (the URL of that remote), `root` (the lexically first root commit of HEAD) and
+/// `cached` (the id kept in `<common dir>/opencode`). Empty outside a repository.
+NSDictionary<NSString *, NSString *> *OCMGitProjectFacts(NSString *cwd);
+
 NS_ASSUME_NONNULL_END

@@ -37,17 +37,171 @@ struct ZenResult {
     var truncated = false
 }
 
+/// A refused model request, sorted the way the official client sorts it
+/// (`classifyProviderFailure`, then `toSessionError`).
 struct ZenError: Error {
+    enum Kind: Equatable {
+        /// `FreeUsageLimitError`: today's free messages are used up. The allowance belongs to
+        /// the network the request comes from and is shared by every free model.
+        case freeLimit
+        /// `FreeLimitGoActiveError`: the workspace has OpenCode Go and the request named a free model.
+        case goActive
+        /// `GoUsageLimitError`: a Go allowance (rolling, weekly or monthly) is spent; its name
+        /// when the answer says which.
+        case goLimit(String)
+        /// `BudgetLimitError`: a spending budget of the workspace is reached.
+        case budgetLimit
+        /// Any other limit of the account: HTTP 402 or a billing code.
+        case quota
+        /// Throttled, a bare 429: sending again later is worth it.
+        case rateLimit
+        /// The credential was not accepted.
+        case authentication
+        /// The gateway does not serve this model.
+        case unavailable
+        /// The request was rejected as sent.
+        case invalidRequest
+        /// The gateway, or the model behind it, failed.
+        case server
+        /// Nothing answered, or what answered could not be read.
+        case transport
+        /// An answer that is none of the above.
+        case unknown
+    }
+
     let status: Int
     let message: String
+    var kind: Kind
+    /// The answer's body, for the log and the diagnostics report.
+    var body: String?
+    /// `Retry-After` of the answer, in seconds.
+    var retryAfter: TimeInterval?
+    /// The provider's own word (`x-should-retry`) about sending the request again.
+    var shouldRetry: Bool?
     /// The request was stopped by the user (Stop button), not by the provider.
     var cancelled = false
-    /// Quota and limit errors are recognised by status and explicit phrases only:
-    /// the bare word "limit" also appears in unrelated messages.
-    var isQuota: Bool {
-        if status == 429 { return true }
-        let lower = message.lowercased()
-        return ["rate limit", "quota", "free usage", "insufficient", "context"].contains { lower.contains($0) }
+
+    init(status: Int, message: String, kind: Kind? = nil, body: String? = nil,
+         retryAfter: TimeInterval? = nil, shouldRetry: Bool? = nil) {
+        self.status = status
+        self.message = message
+        self.kind = kind ?? Kind.classify(status: status, message: message, body: body)
+        self.body = body
+        self.retryAfter = retryAfter
+        self.shouldRetry = shouldRetry
+    }
+
+    /// Whether the official client sends the request again (`isRetryable` of its error kinds):
+    /// a throttle or the server's own failure, yes; a limit, a credential or a rejected
+    /// request, never.
+    var isRetryable: Bool {
+        if let shouldRetry { return shouldRetry }
+        switch kind {
+        case .rateLimit, .server: return true
+        default: return false
+        }
+    }
+
+    /// A refusal about an allowance: the free limit, a spent quota, a throttle. The request
+    /// itself was fine.
+    var isAllowance: Bool {
+        switch kind {
+        case .freeLimit, .goLimit, .budgetLimit, .quota, .rateLimit, .goActive: return true
+        default: return false
+        }
+    }
+
+    /// The refusals a key meant for the other gateway imitates on this one: the credential,
+    /// a limit, a throttle.
+    var isCredentialOrLimit: Bool {
+        switch kind {
+        case .authentication, .quota, .rateLimit, .freeLimit, .goLimit, .goActive, .budgetLimit: return true
+        default: return false
+        }
+    }
+
+    /// `classifyProviderFailure`: a quota code is affirmative evidence and is read before
+    /// the status; then come the credential, the throttle and the server's own failures.
+    static func classify(status: Int, message: String, body: String?) -> Kind {
+        let text = [message, body ?? ""].joined(separator: "\n").lowercased()
+        func has(_ codes: [String]) -> Bool { codes.contains { text.contains($0) } }
+        func matches(_ pattern: String) -> Bool {
+            text.range(of: pattern, options: .regularExpression) != nil
+        }
+        // Zen reports account caps as typed 429/402 errors that are not throttles.
+        let quota = status == 402
+            || has(["insufficient_quota", "usage_not_included", "billing_error", "gousagelimiterror",
+                    "budgetlimiterror", "freeusagelimiterror", "freelimitgoactiveerror", "creditlimitexceeded"])
+            || (status == 429
+                && matches(#"insufficient[-_\s]?(quota|balance)|(?<!token_)quota[-_\s]?exceeded|budget exceeded|usage limit|(?<!rate[-_\s]?)limit exhausted|package has expired|plan does not yet include"#))
+        if quota {
+            if text.contains("freelimitgoactiveerror") { return .goActive }
+            if text.contains("freeusagelimiterror") { return .freeLimit }
+            if text.contains("budgetlimiterror") { return .budgetLimit }
+            if text.contains("gousagelimiterror") { return .goLimit(limitName(body)) }
+            return .quota
+        }
+        if status == 401 || status == 403
+            || has(["authentication_error", "permission_error", "permission_denied", "api_key_invalid"]) {
+            return .authentication
+        }
+        if status == 429 || has(["rate_limit", "too_many_requests", "throttlingexception"])
+            || matches(#"rate increased too quickly|rate[-_\s]?limit|too[_\s]?many[_\s]?requests"#) {
+            return .rateLimit
+        }
+        if has(["model is unavailable", "model_not_found", "model not found"]) { return .unavailable }
+        let server = status == 408 || status == 409 || status >= 500
+            || has(["api_error", "internal_error", "server_error", "overloaded_error", "service_unavailable",
+                    "serviceunavailableexception", "slow_down"])
+            || matches(#"\b(?:try again|at capacity|overloaded|temporarily unavailable|service[-_\s]?unavailable|(?:server|internal)[-_\s]?error|upstream (?:connect|connection|request))\b"#)
+        return server ? .server : (status >= 400 ? .invalidRequest : .unknown)
+    }
+
+    /// The Go allowance an answer names, as Console writes it in its metadata.
+    static func limitName(_ body: String?) -> String {
+        // `"limitName": "rolling"`, read by hand: a quote inside a raw string is more trouble.
+        guard let body, let key = body.range(of: "\"limitName\"") else { return "" }
+        let rest = body[key.upperBound...]
+        guard let colon = rest.firstIndex(of: ":"), let open = rest[colon...].firstIndex(of: "\"") else { return "" }
+        let value = rest[rest.index(after: open)...]
+        guard let close = value.firstIndex(of: "\"") else { return "" }
+        return String(value[..<close])
+    }
+
+    /// What to tell the user: the official client's message for the kind, and the fix it asks for.
+    func userMessage(model: String) -> String {
+        switch kind {
+        case .freeLimit:
+            return "Бесплатные сообщения на сегодня израсходованы — это лимит OpenCode для бесплатных моделей, общий для всех моделей. Чтобы продолжить, войдите в аккаунт OpenCode (у него свой лимит), добавьте API-ключ или оформите OpenCode Go, либо дождитесь, пока лимит обновится."
+        case .goActive:
+            return "OpenCode Go подключён. Переключитесь на модель OpenCode Go, чтобы продолжить."
+        case .goLimit(let name):
+            return "Лимит OpenCode Go\(name.isEmpty ? "" : " (\(name))") исчерпан. Переключитесь на бесплатную модель или включите Extra Usage на странице Go в OpenCode Console."
+        case .budgetLimit:
+            return "Достигнут лимит расходов рабочего пространства. Модели приостановлены, пока лимит не сбросится."
+        case .quota:
+            return "Лимит аккаунта OpenCode: \(message)"
+        case .rateLimit:
+            guard let retryAfter, retryAfter > 0 else {
+                return "Слишком много запросов. Подождите немного и отправьте снова."
+            }
+            return "Слишком много запросов. Отправьте снова через \(Self.waitText(retryAfter))."
+        case .authentication:
+            return "Нужен вход в аккаунт OpenCode или действующий API-ключ. Откройте Настройки → Аккаунт opencode."
+        case .unavailable:
+            return "OpenCode больше не обслуживает модель «\(model)». Выберите другую в списке моделей."
+        case .server:
+            return "Шлюз OpenCode или модель не справились с запросом: \(message)"
+        case .invalidRequest:
+            return "Запрос отклонён: \(message)"
+        case .transport, .unknown:
+            return message
+        }
+    }
+
+    private static func waitText(_ seconds: TimeInterval) -> String {
+        let rounded = Int(seconds.rounded(.up))
+        return rounded >= 60 ? "\(Int((Double(rounded) / 60).rounded(.up))) мин" : "\(rounded) с"
     }
 }
 
@@ -154,7 +308,8 @@ private final class ZenSSEParser {
 
         if let err = obj["error"] as? [String: Any] {
             let msg = err["message"] as? String ?? err["type"] as? String ?? "Ошибка модели"
-            throw ZenError(status: status, message: msg)
+            // Sorted like any other refusal: an error frame can carry the free limit too.
+            throw ZenError(status: status, message: msg, body: raw)
         }
         if let u = obj["usage"] as? [String: Any] {
             usage = u
@@ -194,9 +349,22 @@ private final class ZenSSEParser {
 final class ZenClient {
     static let shared = ZenClient()
 
-    private let payBase = "https://opencode.ai/inference/openai/v1"
-    private let goBase = "https://opencode.ai/inference/go/openai/v1"
-    private let userAgent = "opencode/1.19.5 ai-sdk/provider-utils/4.0.23 runtime/bun/1.4.4"
+    /// A Console gateway: what the settings call it, and where the official client sends
+    /// a chat request for it.
+    private struct Gateway {
+        let label: String
+        /// The base URL as the settings store it.
+        let base: String
+        let path: String
+
+        static let pay = Gateway(label: "Pay-as-you-go",
+                                  base: "https://opencode.ai/inference/openai/v1",
+                                  path: ZenWire.chatCompletions)
+        static let go = Gateway(label: "OpenCode Go",
+                                base: "https://opencode.ai/inference/go/openai/v1",
+                                path: ZenWire.goChatCompletions)
+    }
+
     private let console = "https://opencode.ai/console"
     private let config = ServerConfig.shared
     private let lock = NSRecursiveLock()
@@ -210,14 +378,6 @@ final class ZenClient {
 
     private let refreshLock = NSLock()
     private var refreshTask: Task<String?, Never>?
-
-    // A `let`: agent tasks touch the session concurrently.
-    private let session: URLSession = {
-        let c = URLSessionConfiguration.ephemeral
-        c.timeoutIntervalForRequest = 120   // idle timeout; SSE keep-alives reset it
-        c.timeoutIntervalForResource = 3600
-        return URLSession(configuration: c)
-    }()
 
     var onAuthEvent: (([String: Any]) -> Void)?
     private let counterLock = NSLock()
@@ -241,24 +401,26 @@ final class ZenClient {
         counterLock.unlock()
     }
 
+    /// The catalog as the gateway listed it on 2026-12-26 (`/inference/v1/models`), for when it
+    /// cannot be read: every free chat model, then the cheap paid ones. Only models that speak
+    /// Chat Completions are here; the Claude, GPT and Gemini entries are served through their
+    /// own APIs, which this client does not speak.
     static let fallbackModels: [ZenModel] = [
         ZenModel(id: "big-pickle", name: "Big Pickle", context: 200_000, maxOutput: 32_000, free: true, tools: true, reasoning: true),
-        ZenModel(id: "beam-free", name: "Beam Free", context: 1_048_576, maxOutput: 131_072, free: true, tools: true, reasoning: true),
-        ZenModel(id: "flint-40b-free", name: "Flint 40B Free", context: 262_144, maxOutput: 65_536, free: true, tools: true, reasoning: true),
-        ZenModel(id: "deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash Free", context: 262_144, maxOutput: 65_536, free: true, tools: true, reasoning: true),
-        ZenModel(id: "glm-5.3-flash-free", name: "GLM-5.3 Flash Free", context: 262_144, maxOutput: 65_536, free: true, tools: true, reasoning: true),
-        ZenModel(id: "mimo-v2.6-flash-free", name: "MiMo V2.6 Flash Free", context: 262_144, maxOutput: 65_536, free: true, tools: true, reasoning: true),
-        ZenModel(id: "nemotron-3.5-lightning-free", name: "Nemotron 3.5 Lightning Free", context: 262_144, maxOutput: 65_536, free: true, tools: true, reasoning: true),
-        ZenModel(id: "nemotron-3.5-super-vl-free", name: "Nemotron 3.5 Super VL Free", context: 262_144, maxOutput: 65_536, free: true, tools: true, reasoning: true),
-        // Paid fallbacks are available as soon as an API key or Console login exists.
-        ZenModel(id: "gpt-5.6-luna", name: "GPT-5.6 Luna", context: 1_000_000, maxOutput: 128_000, free: false, tools: true, reasoning: true),
-        ZenModel(id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", context: 1_000_000, maxOutput: 384_000, free: false, tools: true, reasoning: true),
-        ZenModel(id: "claude-haiku-5-5", name: "Claude Haiku 5.5", context: 200_000, maxOutput: 64_000, free: false, tools: true, reasoning: true),
-        ZenModel(id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", context: 200_000, maxOutput: 64_000, free: false, tools: true, reasoning: true),
-        ZenModel(id: "gpt-5.6-sol", name: "GPT-5.6 Sol", context: 1_000_000, maxOutput: 128_000, free: false, tools: true, reasoning: true),
-        ZenModel(id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", context: 1_048_576, maxOutput: 65_536, free: false, tools: true, reasoning: true),
+        ZenModel(id: "mimo-v2.6-flash-free", name: "MiMo-V2.6-Flash Free", context: 200_000, maxOutput: 32_000, free: true, tools: true, reasoning: true),
+        ZenModel(id: "deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash 1214 Free", context: 200_000, maxOutput: 32_000, free: true, tools: true, reasoning: true),
+        ZenModel(id: "iceman-free", name: "Iceman Free", context: 262_144, maxOutput: 131_072, free: true, tools: true, reasoning: true),
+        ZenModel(id: "nemotron-3.5-super-vl-free", name: "Nemotron 3.5 Super VL Free", context: 1_048_576, maxOutput: 131_072, free: true, tools: true, reasoning: true),
+        ZenModel(id: "nemotron-3.5-lightning-free", name: "Nemotron 3.5 Lightning Free", context: 262_144, maxOutput: 262_144, free: true, tools: true, reasoning: true),
+        ZenModel(id: "hy4-flash-free", name: "Hy4.1 flash Free", context: 1_048_576, maxOutput: 65_536, free: true, tools: true, reasoning: true),
+        ZenModel(id: "flint-v1.1-free", name: "Flint 1.1 Free", context: 262_144, maxOutput: 262_144, free: true, tools: true, reasoning: true),
+        // Paid models are available as soon as an API key or Console login exists.
+        ZenModel(id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash 1214", context: 1_000_000, maxOutput: 384_000, free: false, tools: true, reasoning: true),
+        ZenModel(id: "glm-5.3-flash", name: "GLM-5.3-Flash", context: 1_000_000, maxOutput: 131_072, free: false, tools: true, reasoning: true),
+        ZenModel(id: "minimax-m3.1-flash", name: "MiniMax M3.1 Flash", context: 1_000_000, maxOutput: 524_288, free: false, tools: true, reasoning: true),
         ZenModel(id: "glm-5.3", name: "GLM-5.3", context: 1_000_000, maxOutput: 131_072, free: false, tools: true, reasoning: true),
-        ZenModel(id: "kimi-k2.7-code", name: "Kimi K2.7 Code", context: 262_144, maxOutput: 262_144, free: false, tools: true, reasoning: true)
+        ZenModel(id: "kimi-k3", name: "Kimi K3", context: 1_048_576, maxOutput: 1_048_576, free: false, tools: true, reasoning: true),
+        ZenModel(id: "qwen3.8-max", name: "Qwen3.8 Max", context: 262_144, maxOutput: 131_072, free: false, tools: true, reasoning: true)
     ]
 
     private init() {}
@@ -286,12 +448,6 @@ final class ZenClient {
         models.first { $0.id == id }
     }
 
-    /// `max_tokens` never exceeds what the model declares, nor the app's 32k default.
-    private func maxOutputTokens(_ id: String) -> Int {
-        let declared = model(id)?.maxOutput ?? 0
-        return declared > 0 ? min(32_000, declared) : 32_000
-    }
-
     /// Models the app can actually call right now: only models that support
     /// tool calls, and free models only for the anonymous tier.
     var selectableModels: [ZenModel] {
@@ -308,33 +464,26 @@ final class ZenClient {
             return m.id
         }
         if !anonymous {
-            for id in ["gpt-5.6-luna", "deepseek-v4.1-flash", "claude-haiku-5-5", "claude-sonnet-4-5", "gpt-5.6-sol"] {
+            for id in ["deepseek-v4.1-flash", "glm-5.3-flash", "minimax-m3.1-flash"] {
                 if let m = list.first(where: { $0.id == id }) { return m.id }
             }
-            if let paid = list.first { return paid.id }
+            if let paid = list.first(where: { !$0.free }) { return paid.id }
         }
         if let p = list.first(where: { $0.id == "big-pickle" }) { return p.id }
         return list.first?.id ?? ""
     }
 
-    private var baseCandidates: [String] {
-        guard hasKey else { return [payBase] }
-        var list = [payBase, goBase]
+    /// The gateways the chat asks, in order: free models only the pay-as-you-go one; a key
+    /// may be for either gateway, so both are tried, the one that last answered first.
+    private func gateways(free: Bool) -> [Gateway] {
+        if free || !hasKey { return [.pay] }
+        var list: [Gateway] = [.pay, .go]
         let saved = config.zenBase
-        if !saved.isEmpty, list.contains(saved) {
-            list.removeAll { $0 == saved }
-            list.insert(saved, at: 0)
+        if let last = list.first(where: { $0.base == saved }) {
+            list.removeAll { $0.base == saved }
+            list.insert(last, at: 0)
         }
         return list
-    }
-
-    private func applyAuth(_ req: inout URLRequest, token: String) {
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        // x-org-id belongs to the OAuth Console credential; a personal API key
-        // already selects its workspace and must not inherit another org scope.
-        if !hasKey, !config.zenOrgID.isEmpty {
-            req.setValue(config.zenOrgID, forHTTPHeaderField: "x-org-id")
-        }
     }
 
     // MARK: - catalog
@@ -364,10 +513,10 @@ final class ZenClient {
 
     /// `false` when the catalog could not be read; the previous list stays in use then.
     private func fetchCatalog() async -> Bool {
-        guard let url = URL(string: "https://opencode.ai/inference/v1/models") else { return false }
+        guard let url = URL(string: "https://" + ZenWire.host + "/inference/v1/models") else { return false }
         var req = URLRequest(url: url)
         req.timeoutInterval = 20
-        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(ZenWire.userAgent, forHTTPHeaderField: "User-Agent")
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
@@ -376,7 +525,8 @@ final class ZenClient {
             var parsed: [ZenModel] = []
             for row in rows {
                 guard let id = row["id"] as? String,
-                      (row["type"] as? String ?? "chat") == "chat" else { continue }
+                      (row["type"] as? String ?? "chat") == "chat",
+                      Self.speaksChatCompletions(row["api"]) else { continue }
                 let name = row["name"] as? String ?? id
                 let limit = row["limit"] as? [String: Any] ?? [:]
                 let context = limit["context"] as? Int ?? 128_000
@@ -394,7 +544,11 @@ final class ZenClient {
                                        free: priceIn == 0 && priceOut == 0, tools: tools, reasoning: reasoning))
             }
             guard !parsed.isEmpty else { return false }
-            mergeCatalog(parsed)
+            lock.lock()
+            defer { lock.unlock() }
+            // The catalog is the list, as it is for the official client: a model the gateway
+            // stopped serving is not kept selectable.
+            catalog = parsed
             return true
         } catch {
             // offline: fallback list stays
@@ -402,17 +556,14 @@ final class ZenClient {
         }
     }
 
-    /// Merges by id instead of replacing the list: the built-in models stay
-    /// selectable even when the catalog is partial or lacks them. Synchronous,
-    /// so the lock is never held across an `await`.
-    private func mergeCatalog(_ parsed: [ZenModel]) {
-        lock.lock()
-        defer { lock.unlock() }
-        var merged = catalog
-        for m in parsed {
-            if let i = merged.firstIndex(where: { $0.id == m.id }) { merged[i] = m } else { merged.append(m) }
-        }
-        catalog = merged
+    /// Whether the catalog entry says the model is served over Chat Completions at the
+    /// OpenCode-compatible endpoint, the one API this client speaks. An entry without `api`
+    /// is read as served there.
+    static func speaksChatCompletions(_ api: Any?) -> Bool {
+        guard let api = api as? [String: Any] else { return api == nil }
+        guard let chat = api["chat-completions"] as? [String: Any] else { return false }
+        let base = (chat["base_url"] as? String ?? "").lowercased()
+        return base.isEmpty || base.hasSuffix("/inference/openai/v1") || base.hasSuffix("/inference/openai/v1/")
     }
 
     // MARK: - auth / token
@@ -421,16 +572,48 @@ final class ZenClient {
         (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
     }
 
-    private func parseError(_ data: Data, status: Int) -> ZenError {
+    /// The answer's message in the layouts the official client reads (`providerErrorMessage`),
+    /// and the refusal sorted by `classify`.
+    private func failure(status: Int, body: Data, headers: [String: String] = [:]) -> ZenError {
         var message = "HTTP \(status)"
-        if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+        if let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
             if let err = obj["error"] as? [String: Any] {
                 message = err["message"] as? String ?? err["type"] as? String ?? message
+            } else if let err = obj["error"] as? String {
+                message = err
             } else if let msg = obj["message"] as? String {
                 message = msg
+            } else if let detail = obj["detail"] as? String {
+                message = detail
             }
+        } else if status < 500, !body.isEmpty {
+            // No recognised layout: the text itself is the explanation, unless it is markup.
+            let text = String(decoding: body.prefix(2_000), as: UTF8.self)
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !trimmed.hasPrefix("<") { message = trimmed }
         }
-        return ZenError(status: status, message: message)
+        let hint = headers["x-should-retry"]
+        return ZenError(status: status,
+                        message: message,
+                        body: String(decoding: body.prefix(32_000), as: UTF8.self),
+                        retryAfter: Self.retryAfter(headers["retry-after"], milliseconds: headers["retry-after-ms"]),
+                        shouldRetry: hint == "true" ? true : hint == "false" ? false : nil)
+    }
+
+    /// `retryAfterMs` of the official client: `retry-after-ms` first, then `retry-after` as
+    /// a number of seconds or as an HTTP date.
+    static func retryAfter(_ header: String?, milliseconds: String? = nil) -> TimeInterval? {
+        if let raw = milliseconds?.trimmingCharacters(in: .whitespaces), let ms = Double(raw) {
+            return max(0, ms / 1000)
+        }
+        guard let raw = header?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
+        if let seconds = Double(raw) { return max(0, seconds) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        if let date = formatter.date(from: raw) { return max(0, date.timeIntervalSinceNow) }
+        return nil
     }
 
     /// Maps a stop by the user (Task.cancel) to a cancelled ZenError instead of
@@ -656,100 +839,115 @@ final class ZenClient {
         DispatchQueue.main.async { [weak self] in self?.onAuthEvent?(payload) }
     }
 
-    /// A user-triggered minimal request that tries both Console gateways. A free model is
-    /// asked over the transport the chat uses for it: the free gateway judges the TLS
-    /// handshake and turns URLSession away, so probing it through URLSession proves nothing
-    /// about the chat.
-    func probeFreeAccess() async -> String {
-        let model = defaultModel().isEmpty ? "big-pickle" : defaultModel()
-        let free = self.model(model)?.free ?? false
-        let token = free ? "public" : await currentToken()
-        var reports: [String] = []
-        for base in baseCandidates {
-            let go = base.contains("/go/")
-            let label = go ? "OpenCode Go" : "Pay-as-you-go"
-            let body: [String: Any] = [
-                "model": model,
-                "messages": [["role": "user", "content": "ping"]],
-                "max_tokens": 1,
-                "stream": false
-            ]
-            let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
-            let sid = newSessionID()
-            do {
-                let status: Int
-                let text: String
-                if free {
-                    let path = go ? "/inference/go/openai/v1/chat/completions" : "/inference/openai/v1/chat/completions"
-                    let response = try await BoringTransport.post(host: "opencode.ai", path: path, headers: freeHeaders(sid: sid), body: data)
-                    status = response.status
-                    text = String(decoding: response.body, as: UTF8.self)
-                } else {
-                    guard let url = URL(string: base + "/chat/completions") else {
-                        reports.append("\(label): Некорректный URL")
-                        continue
-                    }
-                    var req = URLRequest(url: url)
-                    req.httpMethod = "POST"
-                    req.timeoutInterval = 30
-                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    applyAuth(&req, token: token)
-                    req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-                    req.setValue(sid, forHTTPHeaderField: "x-opencode-session-id")
-                    req.setValue(sid, forHTTPHeaderField: "x-opencode-session")
-                    req.setValue("cli", forHTTPHeaderField: "x-opencode-client")
-                    req.setValue("global", forHTTPHeaderField: "x-opencode-project")
-                    req.setValue(newID("msg_"), forHTTPHeaderField: "x-opencode-request")
-                    req.httpBody = data
-                    let (payload, response) = try await URLSession.shared.data(for: req)
-                    status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                    text = String(decoding: payload, as: UTF8.self)
-                }
-                record(status: status, model: model, note: "probe")
-                AppLog.zen.info("probe \(label), model \(model): HTTP \(status)")
-                reports.append("\(label): HTTP \(status)\n\(String(text.prefix(900)))")
-                if (200..<300).contains(status) {
-                    config.zenBase = base
-                    return reports.joined(separator: "\n\n")
-                }
-            } catch {
-                record(status: 0, model: model, note: "probe error")
-                AppLog.zen.error("probe \(label), model \(model): \(shortError(error))")
-                reports.append("\(label): \(shortError(error))")
-            }
+    // MARK: - probe
+
+    /// What one probe of a gateway found.
+    struct GatewayProbe {
+        let gateway: String
+        let model: String
+        /// The answer's status; 0 when nothing answered.
+        let status: Int
+        /// The refusal the gateway answered with, sorted; nil for a 2xx.
+        let failure: ZenError?
+        /// Why no answer came at all: no route, a certificate, a timeout.
+        let transportError: String?
+
+        /// One paragraph for the settings screen and the report.
+        var report: String {
+            if let transportError { return "\(gateway): \(transportError)" }
+            guard let failure else { return "\(gateway): HTTP \(status), запрос принят" }
+            return "\(gateway): HTTP \(status) — \(failure.userMessage(model: model))"
         }
-        return reports.joined(separator: "\n\n")
     }
 
-    /// What the free gateways see of an official client, on top of the TLS handshake.
-    private func freeHeaders(sid: String, bearer: String = "public") -> [String: String] {
-        [
-            "Authorization": "Bearer \(bearer)",
-            "Content-Type": "application/json",
-            "User-Agent": userAgent,
-            "x-opencode-client": "cli",
-            "x-opencode-project": "global",
-            "x-opencode-request": newID("msg_"),
-            "x-opencode-session": sid,
-            "x-opencode-session-id": sid,
-            "Accept": "*/*"
-        ]
+    /// Asks every gateway the chat would ask, with the request the chat sends: for a free
+    /// model that has to be the official agent's own, prompt and tools included, or the
+    /// gateway refuses it; a paid model is asked plainly. Streaming, a short answer.
+    func probeGateway() async -> [GatewayProbe] {
+        let model = defaultModel().isEmpty ? "big-pickle" : defaultModel()
+        let free = self.model(model)?.free ?? false
+        let session = newSessionID()
+        let body = probeBody(model: model, free: free).data
+        let bearer = await self.bearer(free: free)
+        let orgID = self.orgID(free: free)
+        var probes: [GatewayProbe] = []
+        for gateway in gateways(free: free) {
+            do {
+                let response = try await BoringTransport.post(host: ZenWire.host, path: gateway.path,
+                                                              headers: requestHeaders(gateway, bearer: bearer, session: session, orgID: orgID),
+                                                              body: body)
+                let failure = (200..<300).contains(response.status)
+                    ? nil : self.failure(status: response.status, body: response.body, headers: response.headers)
+                record(status: response.status, model: model, note: "probe")
+                AppLog.zen.info("probe \(gateway.label), model \(model): HTTP \(response.status)\(failure.map { " — \(String(describing: $0.kind))" } ?? "")")
+                probes.append(GatewayProbe(gateway: gateway.label, model: model, status: response.status,
+                                           failure: failure, transportError: nil))
+            } catch {
+                let reason = Task.isCancelled || BoringTransport.isCancellation(error) ? "Запрос отменён" : shortError(error)
+                record(status: 0, model: model, note: "probe error")
+                AppLog.zen.error("probe \(gateway.label), model \(model): \(reason)")
+                probes.append(GatewayProbe(gateway: gateway.label, model: model, status: 0,
+                                           failure: nil, transportError: reason))
+            }
+        }
+        return probes
+    }
+
+    /// The probe's body: the agent's request for a free model (the official prompt and its
+    /// tools, as the chat sends them), a plain question for a paid one.
+    private func probeBody(model: String, free: Bool) -> WireJSON {
+        let question = WireJSON.array([
+            .object([("role", .string("user")), ("content", .string("Reply with the single word: pong"))])
+        ])
+        guard free, FreeAgentProfile.shared.available else {
+            return ZenWire.chatCompletions(model: model, messages: question, tools: [], maxOutputTokens: 100)
+        }
+        let system = WireJSON.array([
+            .object([("role", .string("system")), ("content", .string(FreeAgentProfile.shared.system(model: model)))])
+        ])
+        return ZenWire.chatCompletions(model: model, messages: system + question,
+                                       tools: FreeAgentProfile.shared.tools(readOnly: true), maxOutputTokens: 100)
+    }
+
+    /// The probes as text, a paragraph per gateway, for the settings screen.
+    func probeFreeAccess() async -> String {
+        await probeGateway().map { $0.report }.joined(separator: "\n\n")
+    }
+
+    /// The official client's fields for a request, plus `x-org-id` on the Go gateway of a
+    /// Console sign-in (an API key already selects its workspace).
+    private func requestHeaders(_ gateway: Gateway, bearer: String, session: String, orgID: String?) -> [String: String] {
+        var fields = ZenWire.headerFields(bearer: bearer, session: session, project: ZenProject.current(),
+                                          trace: ZenWire.Trace.make())
+        if let orgID, gateway.base == Gateway.go.base {
+            fields.append(("x-org-id", orgID))
+        }
+        return Dictionary(fields, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func orgID(free: Bool) -> String? {
+        guard !free, !hasKey else { return nil }
+        let id = config.zenOrgID
+        return id.isEmpty ? nil : id
+    }
+
+    /// Free models: the signed-in user's own allowance when there is one, else the anonymous
+    /// bearer the official client sends. Paid models need the key or the sign-in.
+    private func bearer(free: Bool) async -> String {
+        if free, !isLoggedIn { return "public" }
+        return await currentToken()
     }
 
     // MARK: - retries
 
-    /// Seconds to wait before retrying a transient status. `Retry-After` wins
-    /// when present; it is clamped to 1…30 s so the agent is not parked for minutes.
-    private func retryDelay(retryAfter: String?, attempt: Int) -> TimeInterval {
-        let fallback: TimeInterval = attempt == 1 ? 1 : 3
-        guard let header = retryAfter?.trimmingCharacters(in: .whitespaces), !header.isEmpty else { return fallback }
-        if let seconds = TimeInterval(header) { return min(max(seconds, 1), 30) }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "GMT")
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        if let date = formatter.date(from: header) { return min(max(date.timeIntervalSinceNow, 1), 30) }
-        return fallback
+    /// The official schedule (`model-retry.ts`): 2 s doubling to at most 10 s per gap,
+    /// jittered by a fifth either way, and never shorter than the answer's `Retry-After`
+    /// (at most a quarter of an hour).
+    private func retryDelay(_ retry: Int, retryAfter: TimeInterval?) -> TimeInterval {
+        let gap = min(pow(2.0, Double(retry)), 10.0) * Double.random(in: 0.8...1.2)
+        var delay = gap
+        if let retryAfter { delay = max(delay, min(retryAfter, 900)) }
+        return delay.rounded(.up)
     }
 
     private func sleepBeforeRetry(seconds: TimeInterval) async throws {
@@ -760,82 +958,8 @@ final class ZenClient {
         }
     }
 
-    // MARK: - free transport
-
-    /// Free Console models reject URLSession/WKWebView. The official client's
-    /// Bun TLS ClientHello is reproduced by BoringTransport; this path sends
-    /// the official free-agent body through it.
-    private func streamFree(model: String,
-                            sessionID: String?,
-                            messages: [[String: Any]],
-                            tools: [[String: Any]],
-                            onDelta: @escaping (_ field: String, _ delta: String) -> Void) async throws -> ZenResult {
-        var body: [String: Any] = [
-            "model": model,
-            "messages": messages,
-            "max_tokens": maxOutputTokens(model),
-            "stream": true,
-            "stream_options": ["include_usage": true]
-        ]
-        if !tools.isEmpty {
-            body["tools"] = tools
-            body["tool_choice"] = "auto"
-        }
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else {
-            throw ZenError(status: 0, message: "Не удалось собрать запрос")
-        }
-        let sid = sessionID ?? newSessionID()
-        // A logged-in Console user sends the personal token: the UI promises a personal
-        // free quota. Without a login the official client's anonymous bearer is used.
-        var bearer = "public"
-        if isLoggedIn { bearer = await currentToken() }
-        var attempt = 0
-        while true {
-            attempt += 1
-            // Every request and every answer are written to the log: when a free model falls
-            // silent, the diagnostics report then says what the gateway answered.
-            let whose = bearer == "public" ? "public" : "personal"
-            AppLog.zen.info("free request \(model): \(data.count) bytes, tools \(tools.count), bearer \(whose), attempt \(attempt)")
-            let headers = freeHeaders(sid: sid, bearer: bearer)
-            // Token-by-token: the transport hands over body bytes while the response
-            // is still arriving. `parser` is only touched here and in that callback,
-            // which finishes before `post` returns.
-            let parser = ZenSSEParser(status: 200, onDelta: onDelta)
-            let response: BoringHTTPResult
-            do {
-                response = try await BoringTransport.post(host: "opencode.ai",
-                                                          path: "/inference/openai/v1/chat/completions",
-                                                          headers: headers,
-                                                          body: data) { chunk in parser.feed(chunk) }
-            } catch {
-                record(status: 0, model: model, note: "boring-free")
-                AppLog.zen.error("free request \(model) failed: \(error.localizedDescription)")
-                if Task.isCancelled || BoringTransport.isCancellation(error) {
-                    throw ZenError(status: 0, message: "Запрос отменён", cancelled: true)
-                }
-                throw error
-            }
-            record(status: response.status, model: model, note: "boring-free")
-            if (200..<300).contains(response.status) {
-                AppLog.zen.info("free request \(model): HTTP \(response.status), \(response.body.count) body bytes")
-                return try parser.finish()
-            }
-            let failure = parseError(response.body, status: response.status)
-            let answer = String(decoding: response.body.prefix(600), as: UTF8.self)
-                .split(separator: "\n").first.map(String.init) ?? ""
-            AppLog.zen.error("free request \(model): HTTP \(response.status), bearer \(whose) — \(answer)")
-            // The user's token was not accepted for a free model: fall back once to the public bearer.
-            if [401, 403].contains(response.status), bearer != "public" {
-                bearer = "public"
-                continue
-            }
-            // Only responses that arrived before any stream chunk are retried.
-            if [429, 502, 503, 504].contains(response.status), attempt <= 2 {
-                try await sleepBeforeRetry(seconds: retryDelay(retryAfter: response.headers["retry-after"], attempt: attempt))
-                continue
-            }
-            throw failure
-        }
+    private func firstLine(_ text: String) -> String {
+        text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? text
     }
 
     // MARK: - streaming chat
@@ -843,151 +967,103 @@ final class ZenClient {
     func stream(model: String,
                 sessionID: String? = nil,
                 messages: [[String: Any]],
-                tools: [[String: Any]],
+                tools: [WireJSON],
                 onDelta: @escaping (_ field: String, _ delta: String) -> Void) async throws -> ZenResult {
-        let effectiveModel = model
-        let isFreeModel = self.model(effectiveModel)?.free ?? false
-        // Free models go through the BoringSSL/Bun transport with their own bearer.
-        if isFreeModel {
-            return try await streamFree(model: effectiveModel, sessionID: sessionID, messages: messages, tools: tools, onDelta: onDelta)
-        }
-        let token = await currentToken()
-        let candidates = baseCandidates
+        let info = self.model(model)
+        let free = info?.free ?? false
+        // The body is built once, in the official client's Chat Completions layout.
+        let lowered = messages.map(ZenWire.lowerMessage)
+        var prompt = tools.reduce(0) { $0 + $1.text.count }
+        for message in lowered { prompt += message.text.count }
+        let limit = ZenWire.outputLimit(context: info?.context ?? 0, output: info?.maxOutput ?? 0,
+                                        inputTokens: ZenWire.estimatedTokens(characters: prompt))
+        let body = ZenWire.chatCompletions(model: model, messages: lowered, tools: tools, maxOutputTokens: limit).data
+        let session = sessionID ?? newSessionID()
+        let routes = gateways(free: free)
+        let orgID = self.orgID(free: free)
         var primary: ZenError?
-        for (index, base) in candidates.enumerated() {
-            let gateway = base.contains("/go/") ? "OpenCode Go" : "Pay-as-you-go"
+        for (index, gateway) in routes.enumerated() {
+            var bearer = await self.bearer(free: free)
+            while true {
+                do {
+                    let result = try await send(gateway: gateway, model: model, body: body, session: session,
+                                                bearer: bearer, orgID: orgID, onDelta: onDelta)
+                    if config.zenBase != gateway.base { config.zenBase = gateway.base }
+                    return result
+                } catch let error as ZenError {
+                    if error.cancelled { throw error }
+                    AppLog.zen.error("request \(model) via \(gateway.label): HTTP \(error.status) — \(firstLine(error.message))")
+                    if index == 0 { primary = error }
+                    // A signed-in user's token was not accepted for a free model: the anonymous
+                    // allowance is asked once.
+                    if free, bearer != "public", error.kind == .authentication {
+                        bearer = "public"
+                        continue
+                    }
+                    // A key for the other gateway answers this one with a misleading limit or
+                    // credential error, so that gateway is asked once.
+                    if index + 1 < routes.count, error.isCredentialOrLimit { break }
+                    throw primary ?? error
+                } catch {
+                    if Task.isCancelled || BoringTransport.isCancellation(error) {
+                        throw ZenError(status: 0, message: "Запрос отменён", cancelled: true)
+                    }
+                    AppLog.zen.error("request \(model) via \(gateway.label): \(shortError(error))")
+                    if let primary { throw primary }
+                    throw ZenError(status: 0, message: shortError(error), kind: .transport)
+                }
+            }
+        }
+        throw primary ?? ZenError(status: 0, message: "Нет доступного шлюза OpenCode", kind: .unknown)
+    }
+
+    /// One request over the official client's transport, sent again on the official schedule
+    /// while the failure is one the client retries. Nothing is retried once the answer
+    /// started streaming.
+    private func send(gateway: Gateway, model: String, body: Data, session: String, bearer: String,
+                      orgID: String?, onDelta: @escaping (_ field: String, _ delta: String) -> Void) async throws -> ZenResult {
+        var retries = 0
+        var timeouts = 0
+        while true {
+            let parser = ZenSSEParser(status: 200, onDelta: onDelta)
+            let response: BoringHTTPResult
             do {
-                let result = try await streamOnce(base: base, token: token, model: effectiveModel,
-                                                  sessionID: sessionID, messages: messages,
-                                                  tools: tools, onDelta: onDelta)
-                if config.zenBase != base { config.zenBase = base }
-                AppLog.zen.info("request \(effectiveModel) via \(gateway): answered")
-                return result
-            } catch let error as ZenError {
-                if index == 0 { primary = error }
-                AppLog.zen.error("request \(effectiveModel) via \(gateway): HTTP \(error.status) — \(error.message)")
-                // A Go key at the pay-as-you-go URL and vice versa gives a
-                // misleading quota/auth response. Try the other gateway once.
-                if index + 1 < candidates.count, [401, 402, 403, 429].contains(error.status) {
+                // Token by token: the transport hands over body bytes while the response is
+                // still arriving. `parser` is only touched here and in that callback,
+                // which finishes before `post` returns.
+                response = try await BoringTransport.post(host: ZenWire.host, path: gateway.path,
+                                                          headers: requestHeaders(gateway, bearer: bearer, session: session, orgID: orgID),
+                                                          body: body) { chunk in parser.feed(chunk) }
+            } catch {
+                if Task.isCancelled || BoringTransport.isCancellation(error) {
+                    throw ZenError(status: 0, message: "Запрос отменён", cancelled: true)
+                }
+                // Nothing left this device when the name did not resolve or no connection was
+                // made: worth a few more tries. A certificate or a malformed answer is not.
+                let ns = error as NSError
+                let code = ns.domain == BoringHTTPErrorDomain ? BoringHTTPErrorCode(rawValue: ns.code) : nil
+                let notSent = code == .DNS || code == .connect
+                let timedOut = code == .timeout
+                if (notSent && retries < 3) || (timedOut && timeouts < 3 && retries < 10) {
+                    retries += 1
+                    if timedOut { timeouts += 1 }
+                    AppLog.zen.error("request \(model) via \(gateway.label): \(shortError(error)); attempt \(retries + 1)")
+                    try await sleepBeforeRetry(seconds: retryDelay(retries, retryAfter: nil))
                     continue
                 }
-                throw primary ?? error
-            } catch {
-                AppLog.zen.error("request \(effectiveModel) via \(gateway): \(shortError(error))")
-                if let primary { throw primary }
-                throw error
+                AppLog.zen.error("request \(model) via \(gateway.label): \(shortError(error))")
+                throw ZenError(status: 0, message: shortError(error), kind: .transport)
             }
-        }
-        throw primary ?? ZenError(status: 0, message: "Нет доступного шлюза OpenCode")
-    }
-
-    private func makeRequest(url: URL, token: String, sid: String, body: Data) -> URLRequest {
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        applyAuth(&req, token: token)
-        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue(sid, forHTTPHeaderField: "x-opencode-session-id")
-        req.setValue(sid, forHTTPHeaderField: "x-opencode-session")
-        req.setValue("cli", forHTTPHeaderField: "x-opencode-client")
-        req.setValue("global", forHTTPHeaderField: "x-opencode-project")
-        req.setValue(newID("msg_"), forHTTPHeaderField: "x-opencode-request")
-        req.httpBody = body
-        return req
-    }
-
-    private func streamOnce(base: String,
-                            token: String,
-                            model: String,
-                            sessionID: String? = nil,
-                            messages: [[String: Any]],
-                            tools: [[String: Any]],
-                            onDelta: @escaping (_ field: String, _ delta: String) -> Void) async throws -> ZenResult {
-        guard let url = URL(string: base + "/chat/completions") else {
-            throw ZenError(status: 0, message: "Некорректный адрес API")
-        }
-        var body: [String: Any] = [
-            "model": model,
-            "messages": messages,
-            "max_tokens": maxOutputTokens(model),
-            "stream": true,
-            "stream_options": ["include_usage": true]
-        ]
-        if !tools.isEmpty {
-            body["tools"] = tools
-            body["tool_choice"] = "auto"
-        }
-        let payload = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
-        let sid = sessionID ?? newSessionID()
-        var req = makeRequest(url: url, token: token, sid: sid, body: payload)
-        let cancelled = ZenError(status: 0, message: "Запрос отменён", cancelled: true)
-
-        var refreshed = false
-        var attempt = 0
-        while true {
-            attempt += 1
-            let bytes: URLSession.AsyncBytes
-            let response: URLResponse
-            do {
-                (bytes, response) = try await session.bytes(for: req)
-            } catch {
-                record(status: 0, model: model, note: "no response")
-                throw streamFailure(error)
-            }
-            guard let http = response as? HTTPURLResponse else {
-                record(status: 0, model: model, note: "no response")
-                throw ZenError(status: 0, message: "Нет ответа от API")
-            }
-            record(status: http.statusCode, model: model)
-            if (200..<300).contains(http.statusCode) {
-                // From the first chunk on the response is never retried.
-                let parser = ZenSSEParser(status: http.statusCode, onDelta: onDelta)
-                var chunk = Data()
-                do {
-                    for try await b in bytes {
-                        if Task.isCancelled { throw cancelled }
-                        chunk.append(b)
-                        if chunk.count >= 4096 || b == 0x0A {
-                            parser.feed(chunk)
-                            chunk.removeAll(keepingCapacity: true)
-                            if parser.failed { break }
-                        }
-                    }
-                    if !chunk.isEmpty { parser.feed(chunk) }
-                } catch {
-                    throw streamFailure(error)
-                }
+            record(status: response.status, model: model)
+            if (200..<300).contains(response.status) {
+                AppLog.zen.info("request \(model) via \(gateway.label): HTTP \(response.status), \(response.body.count) body bytes")
                 return try parser.finish()
             }
-
-            var data = Data()
-            do {
-                for try await b in bytes {
-                    if Task.isCancelled { throw cancelled }
-                    data.append(b)
-                    if data.count > 32_000 { break }
-                }
-            } catch {
-                throw streamFailure(error)
-            }
-            let failure = parseError(data, status: http.statusCode)
-
-            // An expired access token with a refresh token present: refresh once, retry once.
-            if http.statusCode == 401, !refreshed, !hasKey, !config.zenRefresh.isEmpty {
-                refreshed = true
-                if let fresh = await refreshToken(), !fresh.isEmpty {
-                    req = makeRequest(url: url, token: fresh, sid: sid, body: payload)
-                    continue
-                }
-            }
-            // Transient failures that arrived before any stream chunk: retry twice with backoff.
-            if [429, 502, 503, 504].contains(http.statusCode), attempt <= 2 {
-                try await sleepBeforeRetry(seconds: retryDelay(retryAfter: http.value(forHTTPHeaderField: "Retry-After"),
-                                                               attempt: attempt))
-                continue
-            }
-            throw failure
+            let failure = self.failure(status: response.status, body: response.body, headers: response.headers)
+            AppLog.zen.error("request \(model) via \(gateway.label): HTTP \(failure.status) — \(firstLine(failure.message))")
+            guard failure.isRetryable, retries < 10 else { throw failure }
+            retries += 1
+            try await sleepBeforeRetry(seconds: retryDelay(retries, retryAfter: failure.retryAfter))
         }
     }
 }
