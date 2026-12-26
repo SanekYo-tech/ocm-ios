@@ -173,7 +173,8 @@ jobs:
           runner=$!
           # Thread samples of the host app while the suite runs, every 15 s and at most 12: the
           # suite normally ends within two minutes, and a hang shows where its threads are stuck.
-          # Two seconds each, and only while the app is alive (the build comes first).
+          # One second, every 20 ms: sampling at the millisecond slowed the app down so much
+          # that a stop which takes a second looked like a hang. Only while the app is alive.
           mkdir -p "$RUNNER_TEMP/samples"
           samples=0
           next=0
@@ -187,7 +188,7 @@ jobs:
               pid="$(pgrep -x "$SCHEME" | head -n1 || true)"
               if [ -n "$pid" ]; then
                 samples=$((samples + 1))
-                sample "$pid" 2 -file "$RUNNER_TEMP/samples/sample-$samples-at-${elapsed}s.txt" >/dev/null 2>&1 || true
+                sample "$pid" 1 20 -file "$RUNNER_TEMP/samples/sample-$samples-at-${elapsed}s.txt" >/dev/null 2>&1 || true
               fi
             fi
           done

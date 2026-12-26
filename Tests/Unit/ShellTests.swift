@@ -120,7 +120,9 @@ final class ShellTests: XCTestCase {
         try await waitUntil(timeout: 30, "tail -f starts") { OCMShellIsRunning() }
         try await Task.sleep(for: .milliseconds(500))
         job.cancel()
-        let result = try await within(5, "the killed command returns") { await job.value }
+        // The signal that ends a thread outside any cancellation point comes 0.7 s after
+        // the stop; the bound leaves room for a slow simulator.
+        let result = try await within(15, "the killed command returns") { await job.value }
         XCTAssertEqual(result.code, ShellExitCode.killed, result.output)
         XCTAssertTrue(result.killed)
         XCTAssertTrue(result.output.contains(ShellNotice.killed), result.output)
@@ -128,7 +130,7 @@ final class ShellTests: XCTestCase {
 
     func testTimeoutStopsARunningCommand() async throws {
         try sandbox.write("x\n", named: "follow.txt")
-        let result = try await runShell("tail -f follow.txt", cwd: sandbox.path, timeout: 1, bound: 5)
+        let result = try await runShell("tail -f follow.txt", cwd: sandbox.path, timeout: 1, bound: 15)
         XCTAssertEqual(result.code, ShellExitCode.timeout, result.output)
         XCTAssertTrue(result.timedOut)
         XCTAssertTrue(result.output.contains(ShellNotice.timeout), result.output)

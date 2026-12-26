@@ -16,8 +16,10 @@ static const NSUInteger kOCMHeadBytes = 64 * 1024;
 static const NSUInteger kOCMTailBytes = 512 * 1024;
 // A command that is still running this long after a stop was requested is left to itself.
 static const NSTimeInterval kOCMKillGrace = 10.0;
-// How long a stopped thread gets to honour pthread_cancel before it is signalled instead.
-static const NSTimeInterval kOCMKillEscalation = 1.5;
+// How long a stopped thread gets to honour pthread_cancel before it is signalled instead:
+// an ordinary command is blocked in a cancellation point and ends at once, so this only
+// delays the stop of a command that ignores cancellation.
+static const NSTimeInterval kOCMKillEscalation = 0.7;
 // How long a command may run when its caller names no limit of its own: the job maximum.
 static const NSTimeInterval kOCMDefaultCommandLimit = 10 * 60.0;
 // How long a pipe reader may need to see EOF once the command has ended.
@@ -670,7 +672,9 @@ static OCMShellResult *OCMExecuteOnConsole(NSString *command,
                 // there is none (`tail -f` sits in kevent() until its file changes). A thread
                 // still there kOCMKillEscalation later gets one signal instead, whose handler ends
                 // it the way ios_exit does; one that ignores even that is left to the grace period.
-                BOOL escalate = -[killStartedAt timeIntervalSinceNow] > kOCMKillEscalation;
+                // ios_system counts the cleanups in progress: a thread already in its cleanup is
+                // ending on its own, and a second exit inside that handler would re-enter it.
+                BOOL escalate = (-[killStartedAt timeIntervalSinceNow] > kOCMKillEscalation) && cleanup_counter == 0;
                 if ((intptr_t)running > 0) {
                     if (!rootCancelled) {
                         rootCancelled = YES;
