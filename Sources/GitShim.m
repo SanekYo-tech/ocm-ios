@@ -325,7 +325,10 @@ static NSString *storedToken(void) {
 @property (nonatomic) NSUInteger credentialCalls;
 // What a fetch changed, printed after "From <url>" once the fetch is over.
 @property (nonatomic, strong) NSMutableString *refLines;
-// Outcome of a push: how many refs the remote took, and why it refused the others.
+// Outcome of a push: whether libgit2 found anything to send (and the server's tip then),
+// how many refs the remote took, and why it refused the others.
+@property (nonatomic) BOOL negotiated;
+@property (nonatomic, assign) git_oid remoteBefore;
 @property (nonatomic) NSUInteger pushedRefs;
 @property (nonatomic) NSUInteger rejectedRefs;
 @property (nonatomic, copy) NSString *rejectReason;
@@ -366,11 +369,17 @@ static int pushTransferProgress(unsigned int current, unsigned int total, size_t
     return gCancel ? GIT_EUSER : 0;
 }
 
+// Called with what the server would have to change, and only then: an up-to-date branch
+// means no call at all. Each update carries the tip the server announced before the push.
+// git2/remote.h: typedef struct git_push_update { char *src_ref_id; git_oid src_oid; char *dst_ref_id; git_oid dst_oid; } git_push_update;
 static int pushNegotiation(const git_push_update **updates, size_t len, void *payload) {
-    (void)updates;
-    (void)len;
-    (void)payload;
-    return gCancel ? GIT_EUSER : 0;
+    if (gCancel) return GIT_EUSER;
+    OCMGitTransferContext *transfer = (__bridge OCMGitTransferContext *)payload;
+    if (len > 0 && updates && updates[0]) {
+        transfer.negotiated = YES;
+        transfer.remoteBefore = updates[0]->src_oid;
+    }
+    return 0;
 }
 
 // git2/credential.h: GIT_EXTERN(int) git_credential_userpass_plaintext_new(git_credential **out, const char *username, const char *password);
@@ -982,24 +991,6 @@ static BOOL isLocalURL(NSString *url) {
     return [[url substringToIndex:scheme.location] caseInsensitiveCompare:@"file"] == NSOrderedSame;
 }
 
-// The tip the remote advertised for `refname` during the push that just ran. libgit2 keeps the
-// list after disconnecting, so this costs no second connection.
-// git2/net.h: struct git_remote_head { int local; git_oid oid; git_oid loid; char *name; char *symref_target; };
-// git2/remote.h: GIT_EXTERN(int) git_remote_ls(const git_remote_head ***out, size_t *size, git_remote *remote);
-static BOOL remoteTip(git_oid *out, git_remote *remote, NSString *refname) {
-    const git_remote_head **heads = NULL;
-    size_t count = 0;
-    if (git_remote_ls(&heads, &count, remote) != 0 || !heads) return NO;
-    for (size_t i = 0; i < count; i++) {
-        const git_remote_head *head = heads[i];
-        if (head && head->name && [refname isEqualToString:[NSString stringWithUTF8String:head->name]]) {
-            *out = head->oid;
-            return YES;
-        }
-    }
-    return NO;
-}
-
 // `git push [-u] [remote] [branch]`: sends one local branch to the branch of the same name.
 static void runPush(git_repository *repo, NSArray<NSString *> *args, NSMutableString *out) {
     BOOL setUpstream = NO, verbose = NO;
@@ -1144,18 +1135,14 @@ static void runPush(git_repository *repo, NSArray<NSString *> *args, NSMutableSt
         } else if (rc != 0) {
             transferFailed(@"push", rc, transfer, url);
         } else {
-            // The tip the remote started from tells "up to date" from "new branch" apart, and
-            // confirms the update independently of the per-ref callback.
-            git_oid before;
-            BOOL hadBefore = remoteTip(&before, remote, remoteRef);
-            BOOL same = (hadBefore && localOid && git_oid_equal(&before, localOid));
-            BOOL moved = (hadBefore && localOid && !same);
-            // A ref the server already has at that commit is reported as pushed all the same:
-            // the tips tell "nothing to send" apart.
+            // The negotiation ran, so the server was behind: its tip then tells an update
+            // from a new branch. No negotiation means there was nothing to send.
+            git_oid before = transfer.remoteBefore;
+            BOOL hadBefore = transfer.negotiated && !git_oid_is_zero(&before);
             if (transfer.rejectedRefs > 0) {
                 [out appendFormat:@"To %@\n ! [rejected]        %@ -> %@ (%@)\n", url, branchName, branchName, transfer.rejectReason ?: @""];
                 errorLine(out, [NSString stringWithFormat:@"failed to push some refs to '%@'", url]);
-            } else if (moved || (!hadBefore && transfer.pushedRefs > 0)) {
+            } else if (transfer.negotiated) {
                 if (hadBefore) {
                     [out appendFormat:@"To %@\n   %@..%@  %@ -> %@\n", url, shortOID(&before), shortOID(localOid), branchName, branchName];
                 } else {

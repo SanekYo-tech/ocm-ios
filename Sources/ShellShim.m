@@ -11,6 +11,10 @@
 #include <string.h>
 #include <unistd.h>
 
+// Exported by ios_system (3.0.6 and later) but missing from its header. It decides whether
+// the root command of a session is started inside an NSFileCoordinator.
+extern void ios_IsMainThread(bool value);
+
 // One command's output is kept as its first 64 KB and its last 512 KB; what lies between is dropped.
 static const NSUInteger kOCMHeadBytes = 64 * 1024;
 static const NSUInteger kOCMTailBytes = 512 * 1024;
@@ -376,6 +380,11 @@ void OCMShellInit(NSString *root) {
                 initializeEnvironment();
                 joinMainThread = false;
                 sideLoading = true;
+    // A root command whose plist entry says it works on files would run inside an
+    // NSFileCoordinator. Its first use waits for the system's file coordination service,
+    // which can take ten-odd seconds to answer: the first `ls` of a session seemed to hang.
+    // Nothing the shell touches belongs to a remote file provider, so nothing is coordinated.
+    ios_IsMainThread(false);
 
                 // The wait of a command that ignores pthread_cancel is interrupted by a signal
                 // instead (see the wait loop in `OCMExecuteOnConsole`). Dispositions are

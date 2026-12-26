@@ -135,7 +135,7 @@ final class ZenWireTests: XCTestCase {
     /// `classifyProviderFailure`, then `toSessionError`: the gateway's typed refusals.
     func testRefusalsAreSortedAsTheOfficialClientSortsThem() {
         func refusal(_ status: Int, _ type: String) -> ZenError {
-            let body = "{\"type\":\"error\",\"error\":{\"type\":\"\\(type)\",\"message\":\"Free usage limit reached.\"}}"
+            let body = "{\"type\":\"error\",\"error\":{\"type\":\"\(type)\",\"message\":\"Free usage limit reached.\"}}"
             return ZenError(status: status, message: "Free usage limit reached.", body: body)
         }
         XCTAssertEqual(refusal(429, "FreeUsageLimitError").kind, .freeLimit)

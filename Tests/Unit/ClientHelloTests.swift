@@ -200,7 +200,7 @@ final class ClientHelloTests: XCTestCase {
         XCTAssertEqual(Array(hello.body(0x0023) ?? []), [], "session ticket")
         XCTAssertEqual(Array(hello.body(0xff01) ?? []), [0], "renegotiation info: an empty renegotiated_connection")
         XCTAssertEqual(Array(hello.body(0x002d) ?? []), [1, 1], "psk_key_exchange_modes: one mode, psk_dhe_ke")
-        XCTAssertEqual(Array(hello.body(0x002b) ?? []), [2] + Self.versions.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xff)] }, "TLS 1.3, then 1.2")
+        XCTAssertEqual(Array(hello.body(0x002b) ?? []), [UInt8(Self.versions.count * 2)] + Self.versions.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xff)] }, "TLS 1.3, then 1.2")
 
         // Key shares: one post-quantum hybrid, then x25519.
         let shares = hello.body(0x0033) ?? []
