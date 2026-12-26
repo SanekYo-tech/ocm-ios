@@ -187,4 +187,123 @@ final class GitTests: XCTestCase {
         XCTAssertFalse(OCMGitIsCommand("status"))
         XCTAssertFalse(OCMGitIsCommand("gitk log"))
     }
+
+    // MARK: - remotes without a network
+
+    /// A bare repository, as a server holds it: the `.git` directory of a fresh repository,
+    /// moved to the top level and marked bare in its configuration. The shim has no
+    /// `git init --bare`, and a server never has a checked-out branch to protect.
+    private func makeBareRemote() async throws -> URL {
+        let seed = try await makeSourceRepository()
+        let bare = sandbox.url.appendingPathComponent("remote.git", isDirectory: true)
+        try FileManager.default.copyItem(at: seed.appendingPathComponent(".git"), to: bare)
+        let config = bare.appendingPathComponent("config")
+        let text = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(text.contains("bare = false"), "libgit2 wrote an unexpected configuration:\n\(text)")
+        try text.replacingOccurrences(of: "bare = false", with: "bare = true")
+            .write(to: config, atomically: true, encoding: .utf8)
+        return bare
+    }
+
+    /// Two clones of one bare "server": two people working on the same project.
+    private func makeTwoClones() async throws -> (remote: URL, first: URL, second: URL) {
+        let remote = try await makeBareRemote()
+        let first = sandbox.url.appendingPathComponent("first", isDirectory: true)
+        let second = sandbox.url.appendingPathComponent("second", isDirectory: true)
+        for target in [first, second] {
+            let clone = try await runGit("git clone \(remote.path) \(target.path)", cwd: sandbox.url)
+            XCTAssertEqual(clone.code, ShellExitCode.ok, clone.text)
+        }
+        return (remote, first, second)
+    }
+
+    private func commit(_ file: String, _ text: String, message: String, in repository: URL) async throws {
+        try Data(text.utf8).write(to: repository.appendingPathComponent(file))
+        for command in ["git add \(file)", "git commit -m \(message)"] {
+            let out = try await runGit(command, cwd: repository)
+            XCTAssertEqual(out.code, ShellExitCode.ok, out.text)
+        }
+    }
+
+    private func contents(_ file: String, in repository: URL) throws -> String {
+        try String(contentsOf: repository.appendingPathComponent(file), encoding: .utf8)
+    }
+
+    func testPushCarriesACommitToTheServer() async throws {
+        let (remote, first, second) = try await makeTwoClones()
+        try await commit("b.txt", "two\n", message: "second", in: first)
+        let push = try await runGit("git push", cwd: first)
+        XCTAssertEqual(push.code, ShellExitCode.ok, push.text)
+        XCTAssertTrue(push.text.contains("master -> master"), push.text)
+
+        // The server has the commit: a clone made now starts from it.
+        let third = sandbox.url.appendingPathComponent("third", isDirectory: true)
+        let clone = try await runGit("git clone \(remote.path) \(third.path)", cwd: sandbox.url)
+        XCTAssertEqual(clone.code, ShellExitCode.ok, clone.text)
+        XCTAssertEqual(try contents("b.txt", in: third), "two\n")
+
+        // A clone with nothing new pushes nothing and still succeeds.
+        let idle = try await runGit("git push", cwd: second)
+        XCTAssertEqual(idle.code, ShellExitCode.ok, idle.text)
+        XCTAssertTrue(idle.text.contains("up-to-date"), idle.text)
+    }
+
+    func testFetchMovesTheTrackingBranchAndPullFastForwards() async throws {
+        let (_, first, second) = try await makeTwoClones()
+        try await commit("b.txt", "two\n", message: "second", in: first)
+        let push = try await runGit("git push", cwd: first)
+        XCTAssertEqual(push.code, ShellExitCode.ok, push.text)
+
+        // A fetch only moves the tracking branch; the working copy waits.
+        let fetch = try await runGit("git fetch", cwd: second)
+        XCTAssertEqual(fetch.code, ShellExitCode.ok, fetch.text)
+        XCTAssertTrue(fetch.text.contains("-> origin/master"), fetch.text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.appendingPathComponent("b.txt").path))
+
+        let pull = try await runGit("git pull", cwd: second)
+        XCTAssertEqual(pull.code, ShellExitCode.ok, pull.text)
+        XCTAssertTrue(pull.text.contains("Fast-forward"), pull.text)
+        XCTAssertEqual(try contents("b.txt", in: second), "two\n")
+
+        let again = try await runGit("git pull", cwd: second)
+        XCTAssertEqual(again.code, ShellExitCode.ok, again.text)
+        XCTAssertTrue(again.text.contains("Already up to date"), again.text)
+    }
+
+    func testPushIsRefusedOnceTheServerMovedOn() async throws {
+        let (_, first, second) = try await makeTwoClones()
+        try await commit("c.txt", "three\n", message: "three", in: second)
+        try await commit("d.txt", "four\n", message: "four", in: first)
+        let ahead = try await runGit("git push", cwd: first)
+        XCTAssertEqual(ahead.code, ShellExitCode.ok, ahead.text)
+
+        // The other clone pushes a history the server knows nothing about: refused, and
+        // the server keeps what it has.
+        let behind = try await runGit("git push", cwd: second)
+        XCTAssertNotEqual(behind.code, ShellExitCode.ok, behind.text)
+        XCTAssertTrue(behind.text.contains("non-fast-forward"), behind.text)
+
+        // Both sides moved: the histories have diverged, which the shim does not reconcile.
+        let pull = try await runGit("git pull", cwd: second)
+        XCTAssertNotEqual(pull.code, ShellExitCode.ok, pull.text)
+        XCTAssertTrue(pull.text.contains("diverged"), pull.text)
+        // The local commit and its file are still there.
+        XCTAssertEqual(try contents("c.txt", in: second), "three\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.appendingPathComponent("d.txt").path))
+    }
+
+    func testPullRefusesToOverwriteUncommittedChanges() async throws {
+        let (_, first, second) = try await makeTwoClones()
+        // The same file changes on both sides; here it is not even committed.
+        try await commit("a.txt", "server\n", message: "server", in: first)
+        let push = try await runGit("git push", cwd: first)
+        XCTAssertEqual(push.code, ShellExitCode.ok, push.text)
+        try Data("local\n".utf8).write(to: second.appendingPathComponent("a.txt"))
+
+        let pull = try await runGit("git pull", cwd: second)
+        XCTAssertNotEqual(pull.code, ShellExitCode.ok, pull.text)
+        XCTAssertTrue(pull.text.contains("would be overwritten by merge"), pull.text)
+        XCTAssertTrue(pull.text.contains("a.txt"), pull.text)
+        XCTAssertEqual(try contents("a.txt", in: second), "local\n", "nothing of the local edit may be lost")
+    }
 }
