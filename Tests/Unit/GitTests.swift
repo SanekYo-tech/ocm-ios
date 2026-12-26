@@ -229,15 +229,16 @@ final class GitTests: XCTestCase {
         try String(contentsOf: repository.appendingPathComponent(file), encoding: .utf8)
     }
 
-    /// What the repositories look like, for the message of a failed assertion: branch, tips,
-    /// history and the files in `.git` that tell of an operation in progress.
+    /// What the repositories look like when an assertion is about to fail: branch, tips,
+    /// history and the files in `.git` that tell of an operation in progress. Written to the
+    /// process log with NSLog, line by line: xcodebuild cuts long assertion messages short.
     private func diagnose(_ repos: [URL]) async -> String {
-        var lines: [String] = []
         for repo in repos {
-            var parts: [String] = [repo.lastPathComponent]
+            var parts: [String] = ["== \(repo.lastPathComponent)"]
             for command in ["git status", "git rev-parse HEAD", "git rev-parse origin/master", "git log --oneline"] {
                 if let out = try? await runGit(command, cwd: repo) {
-                    parts.append("\(command): \(out.text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " | "))")
+                    let text = out.text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " | ")
+                    parts.append("\(command): \(text)")
                 }
             }
             let dotGit = repo.appendingPathComponent(".git")
@@ -246,9 +247,15 @@ final class GitTests: XCTestCase {
             } else {
                 parts.append(".git: (not a directory)")
             }
-            lines.append(parts.joined(separator: "\n    "))
+            for name in ["MERGE_HEAD", "FETCH_HEAD", "ORIG_HEAD"] {
+                let file = dotGit.appendingPathComponent(name)
+                if let data = FileManager.default.contents(atPath: file.path), let text = String(data: data, encoding: .utf8) {
+                    parts.append("\(name): \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
+                }
+            }
+            for part in parts { NSLog("[git test] %@", part) }
         }
-        return "\n--- repositories ---\n" + lines.joined(separator: "\n")
+        return "\n(the repositories are listed in the process log as [git test])"
     }
 
     func testPushCarriesACommitToTheServer() async throws {

@@ -171,7 +171,7 @@ jobs:
             "${args[@]}" 2>&1 | tee "$LOG" &
           fi
           runner=$!
-          # Thread samples of the host app while the suite runs, every 15 s and at most 12: the
+          # Thread samples of the host app while the suite runs, every 5 s and at most 12: the
           # suite normally ends within two minutes, and a hang shows where its threads are stuck.
           # One second, every 20 ms: sampling at the millisecond slowed the app down so much
           # that a stop which takes a second looked like a hang. Only while the app is alive.
@@ -180,10 +180,10 @@ jobs:
           next=0
           started=$SECONDS
           while kill -0 "$runner" 2>/dev/null; do
-            sleep 5
+            sleep 2
             elapsed=$((SECONDS - started))
             if [ "$samples" -lt 12 ] && [ "$elapsed" -ge "$next" ]; then
-              next=$((elapsed + 15))
+              next=$((elapsed + 5))
               # The shell runs with -e and pipefail: an empty `pgrep` result must not end the step.
               pid="$(pgrep -x "$SCHEME" | head -n1 || true)"
               if [ -n "$pid" ]; then
