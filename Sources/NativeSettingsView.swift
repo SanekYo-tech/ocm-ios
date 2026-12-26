@@ -923,7 +923,7 @@ struct AboutView: View {
                     .font(.footnote)
             }
             Section("Ограничения iOS") {
-                Text("Нет Node.js/npm и компиляторов. Python beta без pip, ssl/sqlite3 включены. Git поддерживает init/status/add/commit/log/diff/branch/checkout; pull/push пока нет.")
+                Text("Нет Node.js/npm и компиляторов. Python beta без pip, ssl/sqlite3 включены. Git поддерживает init/status/add/reset/commit/log/diff/branch/checkout/clone/fetch/pull/push.")
                     .font(.caption)
                     .foregroundStyle(OCTheme.muted)
             }

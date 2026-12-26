@@ -1004,7 +1004,7 @@ final class AgentEngine {
         У тебя есть настоящий Unix-shell (ios_system) и файловые инструменты.
         Доступны команды: ls, cat, head, tail, grep, egrep, sed, awk, sort, uniq, wc, cut, tr, diff, find, xargs, cp, mv, rm, mkdir, rmdir, touch, chmod, stat, du, df, cksum, md5, ln, readlink, tar, gzip, gunzip, date, echo, env, pwd, sleep, which, tee, uname, whoami.
         Это BSD-окружение, а не GNU: у sed -i нужен аргумент суффикса (sed -i '' file), некоторых GNU-флагов нет. Конвейеры и перенаправления работают.
-        Git работает через встроенный libgit2: init, status, add, reset, commit -m (и -am, --amend), log, diff, branch, checkout, switch, rev-parse, remote, config, clone. fetch/pull/push не поддерживаются; неподдерживаемые флаги возвращают ошибку.
+        Git работает через встроенный libgit2: init, status, add, reset, commit -m (и -am, --amend), log, diff, branch, checkout, switch, rev-parse, remote, config, clone, fetch, pull (только fast-forward), push (нужен токен в Настройки → Git). merge, rebase и stash не поддерживаются; неподдерживаемые флаги возвращают ошибку.
         Python 3.13 доступен как beta: python3 script.py и python3 -c "код". Нет pip и компиляторов; ssl/sqlite3 включены.
         Недоступны: node, npm, компиляторы, установка пакетов. Не пытайся их запускать.
         Для правок используй инструменты edit/write; для осмотра — read/list/grep/bash.
@@ -1779,7 +1779,7 @@ final class AgentEngine {
             fn("todowrite", "Обновить список задач сессии.", ["todos": todoSchema], ["todos"])
         ]
         if !readOnly {
-            tools.insert(fn("bash", "Выполнить Unix-команду в рабочей папке. Доступны ls, cat, grep, sed, awk, find, sort, uniq, wc, diff, cp, mv, rm, mkdir, tar, git (init/status/add/reset/commit/log/diff/branch/checkout/switch/rev-parse/remote/config/clone) и python3 (без pip). Нет node, npm и компиляторов. timeout — лимит выполнения в миллисекундах (от 5 секунд до 10 минут).", ["command": str, "workdir": str, "timeout": int], ["command"]), at: 0)
+            tools.insert(fn("bash", "Выполнить Unix-команду в рабочей папке. Доступны ls, cat, grep, sed, awk, find, sort, uniq, wc, diff, cp, mv, rm, mkdir, tar, git (init/status/add/reset/commit/log/diff/branch/checkout/switch/rev-parse/remote/config/clone/fetch/pull/push) и python3 (без pip). Нет node, npm и компиляторов. timeout — лимит выполнения в миллисекундах (от 5 секунд до 10 минут).", ["command": str, "workdir": str, "timeout": int], ["command"]), at: 0)
             tools.append(fn("write", "Создать или полностью перезаписать файл.", ["filePath": str, "content": str], ["filePath", "content"]))
             tools.append(fn("edit", "Заменить точную строку oldString на newString в файле.", ["filePath": str, "oldString": str, "newString": str, "replaceAll": bool], ["filePath", "oldString", "newString"]))
             tools.append(fn("delete", "Удалить файл или папку внутри workspace.", ["filePath": str], ["filePath"]))
