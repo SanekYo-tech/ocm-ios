@@ -1434,6 +1434,7 @@ extension BashInterpreter {
                 if access(fsPath, X_OK) == 0 { return .found(name) }
                 return .permissionDenied("./" + name)
             }
+            if let platform = filesystem.commandPath(name, inDirectory: ".") { return .found(platform) }
             return .noSuchFile
         }
         var permissionPath: String?
@@ -1442,12 +1443,15 @@ extension BashInterpreter {
             let candidate = directory.hasSuffix("/") ? directory + name : directory + "/" + name
             let fsCandidate = normalString(resolveShellPath(candidate))
             var info = stat()
-            if stat(fsCandidate, &info) != 0 { continue }
-            if (info.st_mode & S_IFMT) == S_IFDIR { continue }
-            if access(fsCandidate, X_OK) == 0 {
-                return .found(candidate)
+            if stat(fsCandidate, &info) == 0, (info.st_mode & S_IFMT) != S_IFDIR {
+                if access(fsCandidate, X_OK) == 0 {
+                    return .found(candidate)
+                }
+                if permissionPath == nil { permissionPath = candidate }
             }
-            if permissionPath == nil { permissionPath = candidate }
+            if let platform = filesystem.commandPath(name, inDirectory: directory) {
+                return .found(platform)
+            }
         }
         if let permissionPath = permissionPath {
             return .permissionDenied(permissionPath)

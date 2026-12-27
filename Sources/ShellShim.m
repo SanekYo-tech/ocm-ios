@@ -392,6 +392,11 @@ void OCMShellInit(NSString *root) {
                 stop.sa_flags = 0;
                 sigaction(SIGUSR1, &stop, NULL);
 
+                // The shell writes to pipes from Swift and from ios_system commands; a reader
+                // that went away must give EPIPE, not kill the app. ios_system's command
+                // threads install their own SIGPIPE handler per command.
+                signal(SIGPIPE, SIG_IGN);
+
                 NSURL *rootURL = [NSURL fileURLWithPath:root isDirectory:YES];
                 gRootURL = rootURL;
                 ios_setMiniRootURL(rootURL);

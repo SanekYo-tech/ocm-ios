@@ -489,9 +489,18 @@ extension BashLexer {
         index = closeToken.endIndex
         line = closeToken.position.line
         column = closeToken.position.column + 1
-        queued = leftovers
-        queuedStart = 0
-        splicedTokens = leftovers.count
+        if saved.isReadingAhead {
+            // The outer lexer is running ahead to the end of a here-document's line and
+            // already queued the tokens before this word; keep them in front of whatever
+            // the nested parse read beyond its `)`.
+            queued.append(contentsOf: leftovers)
+            queuedStart = saved.queuedStart
+            splicedTokens = saved.splicedTokens + leftovers.count
+        } else {
+            queued = leftovers
+            queuedStart = 0
+            splicedTokens = leftovers.count
+        }
         resume = nestedEnd.index > closeToken.endIndex ? nestedEnd : nil
         return program
     }

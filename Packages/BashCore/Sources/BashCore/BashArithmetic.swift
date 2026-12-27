@@ -826,6 +826,18 @@ extension BashInterpreter {
                         continue
                     }
                 }
+                if scalars[index + 1].isNameStarter
+                    || "?#*@!-$".unicodeScalars.contains(scalars[index + 1]) {
+                    let rest = Array(scalars[index...])
+                    let lexer = BashLexer(scalars: rest, extendedGlobbing: state.options.extglob)
+                    if let part = try? lexer.readDollarPart(inDoubleQuotes: true) {
+                        let raw = try expandPartsRaw([part], inQuotes: true)
+                        let value = joinRawFields(raw)
+                        result.append(contentsOf: value.unicodeScalars)
+                        index += lexer.index
+                        continue
+                    }
+                }
             }
             result.append(scalar)
             index += 1

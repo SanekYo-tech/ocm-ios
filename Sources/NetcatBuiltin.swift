@@ -116,6 +116,7 @@ enum NetcatBuiltin {
     }
 
     static func run(_ argv: [String],
+                    input: [UInt8] = [],
                     isCancelled: () -> Bool,
                     output: (String) -> Void) -> Int32 {
         let opts: Options
@@ -142,7 +143,8 @@ enum NetcatBuiltin {
         }
         let host = opts.positionals[0]
         let port = opts.positionals[1]
-        return runConnect(host: host, port: port, opts: opts, isCancelled: isCancelled, output: output)
+        return runConnect(host: host, port: port, opts: opts, input: input,
+                          isCancelled: isCancelled, output: output)
     }
 
     private static func makeHints(_ opts: Options, passive: Bool) -> addrinfo {
@@ -249,6 +251,7 @@ enum NetcatBuiltin {
     private static func runConnect(host: String,
                                    port: String,
                                    opts: Options,
+                                   input: [UInt8],
                                    isCancelled: () -> Bool,
                                    output: (String) -> Void) -> Int32 {
         var hints = makeHints(opts, passive: false)
@@ -301,6 +304,27 @@ enum NetcatBuiltin {
         }
         if opts.zeroIO {
             return 0
+        }
+        if !input.isEmpty {
+            var offset = 0
+            while offset < input.count {
+                if isCancelled() { return 130 }
+                let written: Int = input.withUnsafeBytes { raw in
+                    Darwin.write(connectedFd, raw.baseAddress?.advanced(by: offset), input.count - offset)
+                }
+                if written > 0 {
+                    offset += written
+                } else if written < 0 && errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+            if opts.shutdownOnEOF {
+                _ = Darwin.shutdown(connectedFd, SHUT_WR)
+            }
+        } else if opts.shutdownOnEOF {
+            _ = Darwin.shutdown(connectedFd, SHUT_WR)
         }
         return drainSocket(connectedFd, opts: opts, isCancelled: isCancelled, output: output)
     }

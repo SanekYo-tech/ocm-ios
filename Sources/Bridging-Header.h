@@ -1,4 +1,5 @@
 #import "ShellShim.h"
+#import "BashShellShim.h"
 #import "BoringHTTP.h"
 #import "GitShim.h"
 #import "PythonShim.h"

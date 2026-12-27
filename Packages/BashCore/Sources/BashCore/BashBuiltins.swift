@@ -1070,10 +1070,14 @@ extension BashInterpreter {
             let candidate = directory.hasSuffix("/") ? directory + name : directory + "/" + name
             let fsCandidate = normalString(resolveShellPath(candidate))
             var info = stat()
-            if stat(fsCandidate, &info) != 0 { continue }
-            if (info.st_mode & S_IFMT) == S_IFDIR { continue }
-            if access(fsCandidate, X_OK) == 0 {
+            if stat(fsCandidate, &info) == 0, (info.st_mode & S_IFMT) != S_IFDIR,
+               access(fsCandidate, X_OK) == 0 {
                 matches.append(directory == "." ? name : candidate)
+                continue
+            }
+            if let platform = filesystem.commandPath(name, inDirectory: directory) {
+                matches.append(platform)
+                break
             }
         }
         return matches

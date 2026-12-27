@@ -30,6 +30,8 @@ settings:
 packages:
   ShellCore:
     path: Packages/ShellCore
+  BashCore:
+    path: Packages/BashCore
   MarkdownKit:
     path: Packages/MarkdownKit
 
@@ -53,6 +55,8 @@ targets:
       - path: THIRD_PARTY.md
     dependencies:
       - package: ShellCore
+      # The bash interpreter the terminal shell runs on.
+      - package: BashCore
       # Markdown answers, block by block.
       - package: MarkdownKit
       - framework: Vendor/ios_system.xcframework
@@ -119,8 +123,10 @@ targets:
       - Tests/Unit
     dependencies:
       - target: OpenCodeMobile
-      # The tests name ShellCore types directly (UnifiedDiff.Stats).
+      # The tests name ShellCore types directly (UnifiedDiff.Stats) and build
+      # BashInterpreter / BashState for the BashRunner tests.
       - package: ShellCore
+      - package: BashCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "app.opencodemob.ios.tests"

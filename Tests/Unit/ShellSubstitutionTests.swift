@@ -113,7 +113,7 @@ final class ShellSubstitutionTests: XCTestCase {
         // What a builtin complains about is not captured either.
         let directory = try await runShell("echo $(cd nonexistent-dir)", cwd: sandbox.path)
         XCTAssertEqual(directory.code, ShellExitCode.ok, directory.output)
-        XCTAssertTrue(directory.output.contains("no such directory"), directory.output)
+        XCTAssertTrue(directory.output.lowercased().contains("no such file or directory"), directory.output)
         XCTAssertEqual(directory.output.trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: "\n").count, 1, directory.output)
         // From two substitutions down it travels up the captures the same way: never data.
@@ -130,12 +130,13 @@ final class ShellSubstitutionTests: XCTestCase {
         XCTAssertEqual(empty.output, "1\n", empty.output)
         let inside = try await runShell("echo $(sh -c 'exit 3'; echo $?)", cwd: sandbox.path)
         XCTAssertEqual(inside.output, "3\n", inside.output)
-        // Otherwise `$?` is the command's own status.
+        // Otherwise `$?` is the command's own status. `echo` of an empty substitution
+        // prints the empty line, as bash does.
         let own = try await runShell("echo $(false); echo $?", cwd: sandbox.path)
-        XCTAssertEqual(own.output, "0\n", own.output)
+        XCTAssertEqual(own.output, "\n0\n", own.output)
     }
 
-    func testSubstitutionsNestAtMostSixteenDeep() async throws {
+    func testSubstitutionsNestDeeply() async throws {
         var nested = "x"
         for _ in 0..<6 { nested = "$(echo \(nested))" }
         let shallow = try await runShell("echo \(nested)", cwd: sandbox.path)
@@ -145,10 +146,9 @@ final class ShellSubstitutionTests: XCTestCase {
         nested = "x"
         for _ in 0..<20 { nested = "$(echo \(nested))" }
         let deep = try await runShell("echo \(nested)", cwd: sandbox.path)
-        // Said once, by the innermost substitution; the `echo`s around it print nothing.
-        XCTAssertTrue(deep.output.contains("nested more than 16 levels"), deep.output)
-        XCTAssertEqual(deep.output.components(separatedBy: "nested more than").count, 2, deep.output)
-        XCTAssertTrue(deep.output.hasSuffix("levels deep\n"), deep.output)
+        // BashCore has no artificial sixteen-level limit: twenty levels nest like bash.
+        XCTAssertEqual(deep.code, ShellExitCode.ok, deep.output)
+        XCTAssertEqual(deep.output, "x\n", deep.output)
     }
 
     func testHeredocOnALineWithASubstitution() async throws {
@@ -180,27 +180,32 @@ final class ShellSubstitutionTests: XCTestCase {
         XCTAssertEqual(both.output, "6 6\n", both.output)
         let status = try await runShell("false; echo $(($? + 10))", cwd: sandbox.path)
         XCTAssertEqual(status.output, "11\n", status.output)
-        // The command's own `NAME=value` words are in effect.
+        // A prefix assignment is applied after the words of the command are expanded,
+        // exactly like bash: FOO is unset while `$((FOO + 1))` is evaluated.
         let prefixed = try await runShell("FOO=7 echo $((FOO + 1))", cwd: sandbox.path)
-        XCTAssertEqual(prefixed.output, "8\n", prefixed.output)
+        XCTAssertEqual(prefixed.output, "1\n", prefixed.output)
+        let assigned = try await runShell("FOO=7; echo $((FOO + 1))", cwd: sandbox.path)
+        XCTAssertEqual(assigned.output, "8\n", assigned.output)
         // An unset variable is 0.
         let unset = try await runShell("echo $((UNSET_VARIABLE + 2))", cwd: sandbox.path)
         XCTAssertEqual(unset.output, "2\n", unset.output)
     }
 
-    func testArithmeticErrorsAreReportedAndDoNotStopTheScript() async throws {
+    /// An arithmetic error in a non-interactive shell ends the script with status 1, as bash
+    /// does; the error is printed and nothing after it runs.
+    func testArithmeticErrorsAreReportedAndStopTheScript() async throws {
         let division = try await runShell("echo $((1/0)); echo $?", cwd: sandbox.path)
-        XCTAssertEqual(division.code, ShellExitCode.ok, division.output)
+        XCTAssertEqual(division.code, ShellExitCode.general, division.output)
         XCTAssertTrue(division.output.contains("division by 0"), division.output)
-        XCTAssertTrue(division.output.hasSuffix("\n1\n"), division.output)
+        XCTAssertFalse(division.output.hasSuffix("\n1\n"), division.output)
 
         let syntax = try await runShell("echo $((1 +)); echo $?", cwd: sandbox.path)
-        XCTAssertTrue(syntax.output.contains("syntax error"), syntax.output)
-        XCTAssertTrue(syntax.output.hasSuffix("\n1\n"), syntax.output)
+        XCTAssertEqual(syntax.code, ShellExitCode.general, syntax.output)
+        XCTAssertTrue(syntax.output.contains("syntax error: operand expected"), syntax.output)
 
         let base = try await runShell("echo $((12abc)); echo $?", cwd: sandbox.path)
-        XCTAssertTrue(base.output.contains("value too great for base"), base.output)
-        XCTAssertTrue(base.output.hasSuffix("\n1\n"), base.output)
+        XCTAssertEqual(base.code, ShellExitCode.general, base.output)
+        XCTAssertTrue(base.output.contains("syntax error in expression"), base.output)
     }
 
     // MARK: git with a pipe
@@ -292,25 +297,37 @@ final class ShellSubstitutionTests: XCTestCase {
         XCTAssertEqual(try sandbox.contents(of: "my file.txt"), "7\n")
     }
 
-    // MARK: what the shims still refuse
+    // MARK: shims are ordinary processes now
 
-    func testFormsTheShimsRefuse() async throws {
-        let input = try await runShell("git log < f.txt", cwd: sandbox.path)
-        XCTAssertEqual(input.code, ShellExitCode.usage, input.output)
-        XCTAssertTrue(input.output.contains("not supported for git"), input.output)
+    /// The old refusals are gone: BashCore's redirections and pipes reach the descriptors of
+    /// the git and python processes like those of any other external command.
+    func testShimsWorkWithPipesAndRedirections() async throws {
+        try await PythonRuntime.warmUp(in: sandbox.url)
+        try await makeRepo()
+        try sandbox.write("ignored\n", named: "f.txt")
 
+        let input = try await runShell("git log --oneline < f.txt", cwd: sandbox.path)
+        XCTAssertEqual(input.code, ShellExitCode.ok, input.output)
+        XCTAssertTrue(input.output.contains("init"), input.output)
+
+        // The shim returns stdout and stderr as one text, which goes to standard output;
+        // the shell applies `2>/dev/null` / `2> file` around the process.
         let devNull = try await runShell("python3 -c \"print(1)\" 2>/dev/null", cwd: sandbox.path)
-        XCTAssertEqual(devNull.code, ShellExitCode.usage, devNull.output)
-        XCTAssertTrue(devNull.output.contains("not supported for python"), devNull.output)
+        XCTAssertEqual(devNull.code, ShellExitCode.ok, devNull.output)
+        XCTAssertEqual(devNull.output, "1\n", devNull.output)
 
         let standardError = try await runShell("python3 -c \"print(1)\" 2> err.txt", cwd: sandbox.path)
-        XCTAssertEqual(standardError.code, ShellExitCode.usage, standardError.output)
+        XCTAssertEqual(standardError.code, ShellExitCode.ok, standardError.output)
+        XCTAssertEqual(standardError.output, "1\n", standardError.output)
+        XCTAssertEqual(try sandbox.contents(of: "err.txt"), "")
 
-        let both = try await runShell("git log |& grep x", cwd: sandbox.path)
-        XCTAssertEqual(both.code, ShellExitCode.usage, both.output)
+        let both = try await runShell("git log |& grep nothing-matches-this", cwd: sandbox.path)
+        XCTAssertEqual(both.code, ShellExitCode.general, both.output)
+        XCTAssertEqual(both.output, "", both.output)
 
         let duplicated = try await runShell("git log >&2", cwd: sandbox.path)
-        XCTAssertEqual(duplicated.code, ShellExitCode.usage, duplicated.output)
+        XCTAssertEqual(duplicated.code, ShellExitCode.ok, duplicated.output)
+        XCTAssertTrue(duplicated.output.contains("init"), duplicated.output)
     }
 
     /// A builtin of this shell cannot read a pipe: the external command runs in its place.

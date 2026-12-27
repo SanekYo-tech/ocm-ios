@@ -95,7 +95,7 @@ final class HeredocTests: XCTestCase {
             ("cat <<-EOF\nbody\nEOF\ncat <<EOF\nb\nEOF", "(program (cat <<-EOF{body\\n})@1:1 (cat <<EOF{b\\n})@4:1)"),
             ("cat <<EOF\n$(cat <<A)\nA\nEOF", "(program (cat <<EOF{$(cat <<A)\\nA\\n})@1:1)"),
             ("echo \"$(cat <<EOF)x\"\nbody\nEOF", "(program (echo <\"$((program (cat <<EOF{body\\n})@1:9))x\">)@1:1)"),
-            ("cat <<EOF $(echo hi)\nbody\nEOF", "(program (cat $((program (echo hi)@1:13)))@1:1)"),
+            ("cat <<EOF $(echo hi)\nbody\nEOF", "(program (cat $((program (echo hi)@1:13)) <<EOF{body\\n})@1:1)"),
             ("echo ${x:-$(cat <<EOF)}\nbody\nEOF", "(program (echo ${x :-$((program (cat <<EOF{body\\n})@1:13))})@1:1)"),
             ("echo \"${x:-$(cat <<EOF)}\"\nbody\nEOF", "(program (echo <\"${x :-$((program (cat <<EOF{body\\n})@1:14))}\">)@1:1)"),
             ("echo `cat <<EOF`\nbody\nEOF", "(program (echo `cat <<EOF`)@1:1 (body)@2:1 (EOF)@3:1)"),

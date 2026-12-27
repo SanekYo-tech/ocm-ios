@@ -76,6 +76,14 @@ public protocol BashFileSystem: Sendable {
     func realPath(_ path: String) -> String?
     func entries(_ path: String) -> [String]
     func homeDirectory(ofUser user: String?) -> String?
+    /// Resolve a command this platform provides without a file on PATH (ios_system
+    /// commands): `name` looked up in the PATH entry `directory`. `nil` if unknown.
+    func commandPath(_ name: String, inDirectory directory: String) -> String?
+}
+
+extension BashFileSystem {
+    /// Platforms with commands that are not files (iOS/ios_system) override this.
+    public func commandPath(_ name: String, inDirectory directory: String) -> String? { return nil }
 }
 
 public protocol BashHostFacts: Sendable {

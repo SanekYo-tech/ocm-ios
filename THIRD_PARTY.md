@@ -19,6 +19,13 @@ The frameworks are used unmodified. The command dictionary files
 (`commandDictionary.plist`, `extraCommandsDictionary.plist`) are also from
 ios_system.
 
+The shell itself (the `BashCore` package in `Packages/BashCore`: parser, expansions,
+executor and builtins) is this project's own code, not part of ios_system. The preview
+build of the next ios_system release (the `ci/ios-system-prerelease` branch, commit
+2c560334ecca) was evaluated and not adopted: its `ios_posix_spawn` needs the A-Shell
+worker-extension ABI, which this app does not provide; the vendored frameworks remain
+v3.0.6.
+
 BSD 3-Clause License text:
 
 Redistribution and use in source and binary forms, with or without

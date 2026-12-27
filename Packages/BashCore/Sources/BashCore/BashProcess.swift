@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
+
 // Command substitution, process substitution and background thread processes.
 
 /// The spawner-side hook for process substitution: returns the path a command should
@@ -8,6 +14,40 @@ public enum BashProcessSubstitution {
     public static func make(_ program: BashProgram, in interpreter: BashInterpreter, output: Bool = false) throws -> String {
         return try interpreter.makeProcessSubstitution(program, output: output)
     }
+}
+
+func namedPipeRead(_ fd: Int32, _ buffer: inout [UInt8]) -> Int {
+    while true {
+        let count = buffer.withUnsafeMutableBytes { raw -> Int in
+            #if canImport(Glibc)
+            return Glibc.read(fd, raw.baseAddress, raw.count)
+            #elseif canImport(Darwin)
+            return Darwin.read(fd, raw.baseAddress, raw.count)
+            #endif
+        }
+        if count < 0 && errno == EINTR { continue }
+        return count
+    }
+}
+
+func namedPipeWrite(_ fd: Int32, _ buffer: [UInt8], _ count: Int) -> Bool {
+    var offset = 0
+    while offset < count {
+        let written = buffer.withUnsafeBytes { raw -> Int in
+            #if canImport(Glibc)
+            return Glibc.write(fd, raw.baseAddress! + offset, count - offset)
+            #elseif canImport(Darwin)
+            return Darwin.write(fd, raw.baseAddress! + offset, count - offset)
+            #endif
+        }
+        if written < 0 {
+            if errno == EINTR { continue }
+            return false
+        }
+        if written == 0 { return false }
+        offset += written
+    }
+    return true
 }
 
 extension BashInterpreter {
@@ -78,6 +118,9 @@ extension BashInterpreter {
     // MARK: - Process substitution
 
     func makeProcessSubstitution(_ program: BashProgram, output: Bool) throws -> String {
+        if runtime.namedPipeProcessSubstitution {
+            return try makeNamedPipeProcessSubstitution(program, output: output)
+        }
         guard let pipe = makeKernelPipe() else {
             throw BashRuntimeError.fatal(1)
         }
@@ -132,6 +175,109 @@ extension BashInterpreter {
             process.finish(status: status)
         }
         return "/dev/fd/\(pathFD)"
+    }
+
+    /// Process substitution for platforms without `/dev/fd`.
+    ///
+    /// `<(…)` runs the program and fills a temporary file the command reads by its path;
+    /// a regular file needs no writer on the other end, so a reader that opens it late (or
+    /// not at all) neither blocks nor loses the output. `>(…)` is a named pipe in the
+    /// runtime's temporary directory: the command writes to it, a pump thread passes the
+    /// bytes to the program's standard input, and the program reads until the writer closes.
+    private func makeNamedPipeProcessSubstitution(_ program: BashProgram, output: Bool) throws -> String {
+        let path = makeTemporaryFile(prefix: "ps")
+        if !output {
+            let (fileFD, _) = openFileDescriptor(path: path, flags: O_RDWR | O_CREAT | O_TRUNC, mode: 0o600)
+            guard fileFD >= 0 else { throw BashRuntimeError.fatal(1) }
+            let child = makeSubshell()
+            child.descriptors[1]?.close()
+            child.descriptors[1] = BashDescriptor(fd: fileFD)
+            let process = BashBackgroundProcess(identifier: runtime.nextPID())
+            runtime.register(process)
+            state.lastBackgroundIdentifier = process.identifier
+            backgroundProcesses[process.identifier] = process
+            child.currentBackgroundProcess = process
+            var status: Int32 = 0
+            do {
+                try child.executeProgram(program, topLevel: false)
+                status = child.state.lastStatus
+            } catch let exit as BashExit {
+                switch exit {
+                case .exit(let code): status = code & 0xFF
+                case .return(let code): status = code & 0xFF
+                default: status = child.state.lastStatus
+                }
+            } catch let error as BashRuntimeError {
+                switch error {
+                case .fatal(let code), .status(let code, _): status = code
+                }
+            } catch {
+                status = 1
+            }
+            if child.state.traps[.exit] != nil {
+                status = child.runExitTrap(status)
+            }
+            child.closeAllDescriptors()
+            process.finish(status: status)
+            return path
+        }
+
+        guard let pipe = makeKernelPipe() else {
+            throw BashRuntimeError.fatal(1)
+        }
+        if mkfifo(path, 0o600) != 0 {
+            systemClose(pipe.read)
+            systemClose(pipe.write)
+            throw BashRuntimeError.fatal(1)
+        }
+        let child = makeSubshell()
+        // `>(…)`: the command writes to the named pipe; the program reads its stdin.
+        child.descriptors[0]?.close()
+        child.descriptors[0] = BashDescriptor(fd: pipe.read)
+        let process = BashBackgroundProcess(identifier: runtime.nextPID())
+        runtime.register(process)
+        state.lastBackgroundIdentifier = process.identifier
+        backgroundProcesses[process.identifier] = process
+        child.currentBackgroundProcess = process
+        Thread.detachNewThread { [path] in
+            var buffer = [UInt8](repeating: 0, count: 16_384)
+            // Blocks until the command opens the named pipe for writing.
+            let fifo = path.withCString { open($0, O_RDONLY) }
+            if fifo >= 0 {
+                while true {
+                    let count = namedPipeRead(fifo, &buffer)
+                    if count <= 0 { break }
+                    if !namedPipeWrite(pipe.write, buffer, count) { break }
+                }
+                systemClose(fifo)
+            }
+            systemClose(pipe.write)
+        }
+        Thread.detachNewThread {
+            var status: Int32 = 0
+            do {
+                try child.executeProgram(program, topLevel: false)
+                status = child.state.lastStatus
+            } catch let exit as BashExit {
+                switch exit {
+                case .exit(let code): status = code & 0xFF
+                case .return(let code): status = code & 0xFF
+                default: status = child.state.lastStatus
+                }
+            } catch let error as BashRuntimeError {
+                switch error {
+                case .fatal(let code), .status(let code, _): status = code
+                }
+            } catch {
+                status = 1
+            }
+            if child.state.traps[.exit] != nil {
+                status = child.runExitTrap(status)
+            }
+            child.closeAllDescriptors()
+            process.finish(status: status)
+        }
+        return path
     }
 
     /// Close the parent copies of pipes handed to process substitutions. Called after

@@ -256,7 +256,8 @@ final class ShellTests: XCTestCase {
     func testSyntaxErrorRunsNothing() async throws {
         let result = try await runShell("touch marker; echo \"unterminated", cwd: sandbox.path)
         XCTAssertEqual(result.code, ShellExitCode.usage, result.output)
-        XCTAssertTrue(result.output.contains("незакрытая кавычка"), result.output)
+        // BashCore reports the error in bash's words.
+        XCTAssertTrue(result.output.contains("unexpected EOF while looking for matching"), result.output)
         XCTAssertFalse(sandbox.exists("marker"), "nothing may run when the script does not parse")
     }
 
@@ -283,17 +284,17 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(output, "sync\n")
     }
 
-    /// python and git are the app's own implementations: a pipe reaches them through the shell
-    /// (`ShimPlumbing`); a form the shell cannot give them is refused.
-    func testShimsTakePipesAndRefuseWhatTheShellCannotGive() async throws {
+    /// python and git are processes of the spawner now: the shell's pipes and redirections
+    /// apply around them like around any other external command.
+    func testShimsTakePipesAndRedirects() async throws {
         try await PythonRuntime.warmUp(in: sandbox.url)
         let piped = try await runShell("python3 -c \"print(1)\" | wc -l", cwd: sandbox.path)
         XCTAssertEqual(piped.code, ShellExitCode.ok, piped.output)
         XCTAssertEqual(piped.output.trimmingCharacters(in: .whitespacesAndNewlines), "1", piped.output)
 
         let redirected = try await runShell("python3 -c \"print(1)\" 2>/dev/null", cwd: sandbox.path)
-        XCTAssertEqual(redirected.code, ShellExitCode.usage, redirected.output)
-        XCTAssertTrue(redirected.output.contains("not supported for python"), redirected.output)
+        XCTAssertEqual(redirected.code, ShellExitCode.ok, redirected.output)
+        XCTAssertEqual(redirected.output, "1\n", redirected.output)
     }
 
     // MARK: shell scripts
@@ -343,9 +344,11 @@ final class ShellTests: XCTestCase {
         let empty = try await runShell("bash -c", cwd: sandbox.path)
         XCTAssertEqual(empty.code, ShellExitCode.usage, empty.output)
 
+        // A script on stdin runs on the app's own interpreter now, as bash does; `hi` is not
+        // a command.
         let piped = try await runShell("echo hi | sh", cwd: sandbox.path)
-        XCTAssertEqual(piped.code, ShellExitCode.usage, piped.output)
-        XCTAssertTrue(piped.output.contains("not supported around a shell script"), piped.output)
+        XCTAssertEqual(piped.code, ShellExitCode.notFound, piped.output)
+        XCTAssertTrue(piped.output.contains("command not found"), piped.output)
     }
 
     func testCommandsTheTestsRelyOnAreAvailable() async throws {

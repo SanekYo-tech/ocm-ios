@@ -92,6 +92,8 @@ final class BashRuntimeShared: @unchecked Sendable {
     var spawnLock = NSLock()
     var activePathFDs: Set<Int32> = []
     var nextTempFileID = 0
+    /// Use FIFOs in the temporary directory for process substitution instead of `/dev/fd/N`.
+    var namedPipeProcessSubstitution = false
 
     func nextPID() -> Int32 {
         lock.lock()
@@ -383,7 +385,9 @@ public final class BashInterpreter: @unchecked Sendable {
         return copy
     }
 
-    func closeAllDescriptors() {
+    /// Closes every open descriptor of this shell (the embedder calls it after a run so
+    /// pipe readers see EOF).
+    public func closeAllDescriptors() {
         for (_, descriptor) in descriptors {
             descriptor.close()
         }
@@ -1034,6 +1038,22 @@ public final class BashInterpreter: @unchecked Sendable {
         let identifier = runtime.nextTempFileID
         runtime.lock.unlock()
         return (directory as NSString).appendingPathComponent("\(prefix)-\(identifier)")
+    }
+
+    /// Process substitution on a platform without `/dev/fd`: named pipes in the runtime's
+    /// temporary directory. Shared with every subshell of this interpreter.
+    public func enableNamedPipeProcessSubstitution() {
+        runtime.namedPipeProcessSubstitution = true
+    }
+
+    /// Removes temporary files created for descriptor materialization and named pipes.
+    public func cleanUpTemporaryFiles() {
+        runtime.cleanUpTemporaryFiles()
+    }
+
+    /// Whether `name` is one of the shell's builtins (for app-side helpers such as `which`).
+    public static func isBuiltinName(_ name: String) -> Bool {
+        return builtinNames.contains(name)
     }
 
     // MARK: - Arithmetic entry point
