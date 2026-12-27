@@ -48,15 +48,16 @@ final class ShellSubstitutionTests: XCTestCase {
         // `echo` joins its words with single spaces: three became one, so it was given two words.
         let result = try await runShell("echo $(echo \"a   b\")", cwd: sandbox.path)
         XCTAssertEqual(result.output, "a b\n", result.output)
+        // BSD wc pads its count; the shell hands its output through unchanged.
         let counted = try await runShell("echo $(echo \"a   b\") | wc -w", cwd: sandbox.path)
-        XCTAssertEqual(counted.output, "2\n", counted.output)
+        XCTAssertEqual(counted.output.trimmingCharacters(in: .whitespacesAndNewlines), "2", counted.output)
     }
 
     func testResultInsideDoubleQuotesIsOneArgument() async throws {
         // The newlines survive inside the one argument: `wc -l` sees two lines of output.
         let result = try await runShell("echo \"$(echo a; echo b)\" | wc -l", cwd: sandbox.path)
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
-        XCTAssertEqual(result.output, "2\n", result.output)
+        XCTAssertEqual(result.output.trimmingCharacters(in: .whitespacesAndNewlines), "2", result.output)
         // So do the spaces.
         let kept = try await runShell("echo \"$(echo \"a   b\")\"", cwd: sandbox.path)
         XCTAssertEqual(kept.output, "a   b\n", kept.output)
@@ -70,6 +71,7 @@ final class ShellSubstitutionTests: XCTestCase {
 
     func testSubstitutionOfAnExternalCommandAndOfTheCommandName() async throws {
         try sandbox.write("one\ntwo\n", named: "lines.txt")
+        // The substitution's unquoted result is split on whitespace: wc's padding is gone.
         let result = try await runShell("echo $(wc -l < lines.txt)", cwd: sandbox.path)
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
         XCTAssertEqual(result.output, "2\n", result.output)
@@ -79,7 +81,7 @@ final class ShellSubstitutionTests: XCTestCase {
         XCTAssertEqual(builtin.output, "hi\n", builtin.output)
         let external = try await runShell("$(echo wc) -l < lines.txt", cwd: sandbox.path)
         XCTAssertEqual(external.code, ShellExitCode.ok, external.output)
-        XCTAssertEqual(external.output, "2\n", external.output)
+        XCTAssertEqual(external.output.trimmingCharacters(in: .whitespacesAndNewlines), "2", external.output)
     }
 
     func testSubstitutionRunsInASubshell() async throws {
@@ -153,7 +155,7 @@ final class ShellSubstitutionTests: XCTestCase {
         // The heredoc body was read before the line was expanded; it still reaches `cat`.
         let result = try await runShell("cat <<EOF | wc -$(echo l)\none\ntwo\nEOF", cwd: sandbox.path)
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
-        XCTAssertEqual(result.output, "2\n", result.output)
+        XCTAssertEqual(result.output.trimmingCharacters(in: .whitespacesAndNewlines), "2", result.output)
     }
 
     // MARK: arithmetic
@@ -208,7 +210,7 @@ final class ShellSubstitutionTests: XCTestCase {
         // One commit is one line in the short format; the long one has several.
         let result = try await runShell("git log --oneline | wc -l", cwd: sandbox.path)
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
-        XCTAssertEqual(result.output, "1\n", result.output)
+        XCTAssertEqual(result.output.trimmingCharacters(in: .whitespacesAndNewlines), "1", result.output)
         let long = try await runShell("git log | wc -l", cwd: sandbox.path)
         XCTAssertEqual(long.code, ShellExitCode.ok, long.output)
         XCTAssertGreaterThan(Int(long.output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0, 0, long.output)
@@ -228,14 +230,14 @@ final class ShellSubstitutionTests: XCTestCase {
         // `2>&1` is accepted and changes nothing: a shim's text holds both streams already.
         let result = try await runShell("git log --oneline 2>&1 | wc -l", cwd: sandbox.path)
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
-        XCTAssertEqual(result.output, "1\n", result.output)
+        XCTAssertEqual(result.output.trimmingCharacters(in: .whitespacesAndNewlines), "1", result.output)
     }
 
     func testTheReaderOfAPipeMayUseSubstitutions() async throws {
         try await makeRepo()
         let result = try await runShell("git log --oneline | head -$(echo 1) | wc -l", cwd: sandbox.path)
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
-        XCTAssertEqual(result.output, "1\n", result.output)
+        XCTAssertEqual(result.output.trimmingCharacters(in: .whitespacesAndNewlines), "1", result.output)
     }
 
     // MARK: python with a pipe and redirects
@@ -246,7 +248,7 @@ final class ShellSubstitutionTests: XCTestCase {
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
         XCTAssertEqual(result.output, "1\n", result.output)
         let counted = try await runShell("python3 -c \"print('a'); print('b')\" | wc -l", cwd: sandbox.path)
-        XCTAssertEqual(counted.output, "2\n", counted.output)
+        XCTAssertEqual(counted.output.trimmingCharacters(in: .whitespacesAndNewlines), "2", counted.output)
         // `pip` is `python3 -m pip` under its own name.
         let pip = try await runShell("pip --version | head -c 3", cwd: sandbox.path)
         XCTAssertEqual(pip.code, ShellExitCode.ok, pip.output)

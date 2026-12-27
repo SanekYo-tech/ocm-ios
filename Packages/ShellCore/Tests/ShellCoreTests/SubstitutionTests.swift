@@ -84,28 +84,28 @@ final class SubstitutionTests: XCTestCase {
 
     // MARK: outside quotes
 
-    func testResultIsSplitIntoQuotedWords() throws {
-        XCTAssertEqual(try expanded("echo $(echo hi)", result: "hi\n"), "echo 'hi'")
-        XCTAssertEqual(try expanded("echo $(echo a   b)", result: "a   b\n"), "echo 'a' 'b'")
-        XCTAssertEqual(try expanded("echo $(printf 'a\\tb\\nc')", result: "a\tb\nc\n"), "echo 'a' 'b' 'c'")
+    func testResultIsSplitIntoEscapedWords() throws {
+        XCTAssertEqual(try expanded("echo $(echo hi)", result: "hi\n"), "echo hi")
+        XCTAssertEqual(try expanded("echo $(echo a   b)", result: "a   b\n"), "echo a b")
+        XCTAssertEqual(try expanded("echo $(printf 'a\\tb\\nc')", result: "a\tb\nc\n"), "echo a b c")
         // Adjacent text shares a word with the first and the last piece.
-        XCTAssertEqual(try expanded("a$(echo \"b c\")d", result: "b c"), "a'b' 'c'd")
-        XCTAssertEqual(try expanded("pre$(echo x)post", result: "x"), "pre'x'post")
-        XCTAssertEqual(try expanded("$(echo x)$(echo x)", result: "x"), "'x''x'")
+        XCTAssertEqual(try expanded("a$(echo \"b c\")d", result: "b c"), "ab cd")
+        XCTAssertEqual(try expanded("pre$(echo x)post", result: "x"), "prexpost")
+        XCTAssertEqual(try expanded("$(echo x)$(echo x)", result: "x"), "xx")
         // Whitespace around the result disappears; nothing else does.
-        XCTAssertEqual(try expanded("echo $(echo)", result: "  x  "), "echo 'x'")
-        XCTAssertEqual(try expanded("echo $(echo \" a \")", result: " a "), "echo 'a'")
-        XCTAssertEqual(try expanded("echo $(echo)", result: "a  b"), "echo 'a' 'b'")
+        XCTAssertEqual(try expanded("echo $(echo)", result: "  x  "), "echo x")
+        XCTAssertEqual(try expanded("echo $(echo \" a \")", result: " a "), "echo a")
+        XCTAssertEqual(try expanded("echo $(echo)", result: "a  b"), "echo a b")
     }
 
     func testTrailingNewlinesAreRemoved() throws {
-        XCTAssertEqual(try expanded("echo $(echo x)", result: "x\n\n\n"), "echo 'x'")
+        XCTAssertEqual(try expanded("echo $(echo x)", result: "x\n\n\n"), "echo x")
         // The text around the result is copied as written, the space included.
         XCTAssertEqual(try expanded("echo $(echo x)", result: "\n\n"), "echo ")
         XCTAssertEqual(try expanded("pre$(echo x)post", result: "\n"), "prepost")
         // Only trailing ones, and only newlines.
-        XCTAssertEqual(try expanded("echo $(echo x)", result: " \n a\n"), "echo 'a'")
-        XCTAssertEqual(try expanded("echo $(echo x)", result: "x\r\n"), "echo 'x'")
+        XCTAssertEqual(try expanded("echo $(echo x)", result: " \n a\n"), "echo a")
+        XCTAssertEqual(try expanded("echo $(echo x)", result: "x\r\n"), "echo x")
     }
 
     func testResultIsReadBackAsData() throws {
@@ -120,9 +120,9 @@ final class SubstitutionTests: XCTestCase {
         let tokens = try ScriptTokenizer.tokenize(text + " && ls")
         XCTAssertEqual(tokens.count, 3)
         XCTAssertEqual(try ScriptTokenizer.tokenize(try expanded("echo $(echo x)", result: "#tag")),
-                       [.command(ShellCommand(text: "echo '#tag'"))])
+                       [.command(ShellCommand(text: "echo \\#tag"))])
         XCTAssertEqual(try ScriptTokenizer.tokenize(try expanded("echo $(echo x)", result: "~")),
-                       [.command(ShellCommand(text: "echo '~'"))])
+                       [.command(ShellCommand(text: "echo \\~"))])
         // An empty result leaves nothing, as in bash (`echo $(echo)` is `echo`).
         XCTAssertEqual(try ScriptTokenizer.tokenize(try expanded("echo $(echo x)", result: "")),
                        [.command(ShellCommand(text: "echo"))])
@@ -138,14 +138,14 @@ final class SubstitutionTests: XCTestCase {
 
     func testArithmeticIsEvaluatedNotRun() throws {
         let sum = try expand("echo $((2+3*4))", arithmetic: 14)
-        XCTAssertEqual(sum.text, "echo '14'")
+        XCTAssertEqual(sum.text, "echo 14")
         XCTAssertEqual(sum.scripts, [])
         let negative = try expand("echo $((-2 + 1))", arithmetic: -1)
-        XCTAssertEqual(negative.text, "echo '-1'")
-        XCTAssertEqual(try expanded("echo pre$((1 + 2))post", result: "x"), "echo pre'42'post")
+        XCTAssertEqual(negative.text, "echo -1")
+        XCTAssertEqual(try expanded("echo pre$((1 + 2))post", result: "x"), "echo pre42post")
         // A negative number is one word too.
         let around = try expand("a$((0))b", arithmetic: -5)
-        XCTAssertEqual(around.text, "a'-5'b")
+        XCTAssertEqual(around.text, "a-5b")
     }
 
     func testOnlyAParenthesisAfterTheDollarIsASubstitution() throws {
@@ -159,7 +159,7 @@ final class SubstitutionTests: XCTestCase {
     func testTheScriptBetweenTheParenthesesIsHandedOverAsWritten() throws {
         let nested = try expand("echo $(echo $(echo deep))")
         XCTAssertEqual(nested.scripts, ["echo $(echo deep)"])
-        XCTAssertEqual(nested.text, "echo 'x'")
+        XCTAssertEqual(nested.text, "echo x")
         let quoted = try expand("echo $(grep \"a;b\" f)")
         XCTAssertEqual(quoted.scripts, ["grep \"a;b\" f"])
         let spaced = try expand("echo $( echo a )")
@@ -171,9 +171,9 @@ final class SubstitutionTests: XCTestCase {
     func testBackquotes() throws {
         let back = try expand("echo `echo x`")
         XCTAssertEqual(back.scripts, ["echo x"])
-        XCTAssertEqual(back.text, "echo 'x'")
-        XCTAssertEqual(try expanded("echo `echo a   b`", result: "a   b\n"), "echo 'a' 'b'")
-        XCTAssertEqual(try expanded("a`echo x`b", result: "x"), "a'x'b")
+        XCTAssertEqual(back.text, "echo x")
+        XCTAssertEqual(try expanded("echo `echo a   b`", result: "a   b\n"), "echo a b")
+        XCTAssertEqual(try expanded("a`echo x`b", result: "x"), "axb")
         // An escaped backtick is no substitution, and neither is one in single quotes.
         let escaped = try expand("echo \\`echo x\\`")
         XCTAssertEqual(escaped.scripts, [])
@@ -214,7 +214,7 @@ final class SubstitutionTests: XCTestCase {
     func testSingleQuotesAreOpaque() throws {
         let single = try expand("echo '$(ls)' \"a\" '$(echo x)' '`x`' $((1))")
         XCTAssertEqual(single.scripts, [])
-        XCTAssertEqual(single.text, "echo '$(ls)' \"a\" '$(echo x)' '`x`' '42'")
+        XCTAssertEqual(single.text, "echo '$(ls)' \"a\" '$(echo x)' '`x`' 42")
     }
 
     // MARK: assignment words
@@ -236,10 +236,10 @@ final class SubstitutionTests: XCTestCase {
 
     func testAfterTheCommandWordAnAssignmentLookingWordIsSplit() throws {
         // `echo X=$(…)` passes two words to echo, as in bash.
-        XCTAssertEqual(try expanded("echo X=$(echo a b)", result: "a b"), "echo X='a' 'b'")
+        XCTAssertEqual(try expanded("echo X=$(echo a b)", result: "a b"), "echo X=a b")
         // An option of `export` does not end its assignments.
         XCTAssertEqual(try expanded("export -p X=$(echo a b)", result: "a b"), "export -p X='a b'")
-        XCTAssertEqual(try expanded("cd X=$(echo a b)", result: "a b"), "cd X='a' 'b'")
+        XCTAssertEqual(try expanded("cd X=$(echo a b)", result: "a b"), "cd X=a b")
         XCTAssertEqual(try expanded("X=1 Y=$(echo a b)", result: "a b"), "X=1 Y='a b'")
     }
 

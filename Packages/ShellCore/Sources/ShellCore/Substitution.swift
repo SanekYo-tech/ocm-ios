@@ -95,7 +95,7 @@ public enum Substitution {
     /// quotes are left to the word splitter.
     ///
     /// The result is written as data. Outside quotes it is split on whitespace and every
-    /// piece is single-quoted, so `a$(echo "b c")d` becomes `a'b' 'c'd` — two words, as in
+    /// piece is backslash-escaped, so `a$(echo "b c")d` becomes `a\b\ c\d` — two words, as in
     /// bash — except in the value of a leading `NAME=` word, where it stays one word
     /// (`X=$(echo a b)` gives `X='a b'`). Inside double quotes it is inserted literally,
     /// with `"`, `\`, `$` and `` ` `` escaped, so one argument keeps its internal newlines.
@@ -274,16 +274,37 @@ public enum Substitution {
         }
         for (n, piece) in pieces.enumerated() {
             if n > 0 { output.append(" ") }
-            output.append(contentsOf: quoted(piece).unicodeScalars)
+            output.append(contentsOf: (asWords ? escaped(piece) : quoted(piece)).unicodeScalars)
         }
     }
 
     /// `word` as one word for the tokenizer, the word splitter, ios_system and the shims:
-    /// single quotes, with an inner `'` written as the usual `'\''`. All of them read that
-    /// back as the character, and nothing in the word is expanded, split or read as an operator.
+    /// single quotes, with an inner `'` written as the usual `'\''`. Used for a value
+    /// (`NAME=…`), which is read by the word splitter alone and may hold newlines.
     static func quoted(_ word: String) -> String {
         "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
+
+    /// `word` as a piece of unquoted command text for the tokenizer, the word splitter and
+    /// ios_system: every character that could end the word, expand, split or be read as an
+    /// operator gets a backslash. A backslash and not quotes: the piece sits inside a word
+    /// (`wc -$(echo l)` is `wc -l`), and ios_system strips quotes only at the start of an
+    /// argument — mid-word it keeps them, and wc was handed `-'l'` ("illegal option -- '").
+    /// The tokenizer and the word splitter read `\x` as `x` anywhere, and ios_system
+    /// strips the backslashes of any argument that does not start with a quote.
+    static func escaped(_ word: String) -> String {
+        var result = ""
+        for scalar in word.unicodeScalars {
+            if escapedScalars.contains(scalar) { result.append("\\") }
+            result.unicodeScalars.append(scalar)
+        }
+        return result
+    }
+
+    /// What has to be escaped in unquoted text: blanks, quotes, the substitution and operator
+    /// characters, and the ones that would make the piece an assignment, a comment, a tilde
+    /// or a glob.
+    private static let escapedScalars: Set<Unicode.Scalar> = Set(" \t\n'\"\\$`|&;<>(){}[]*?~#!=".unicodeScalars)
 
     /// `text` for insertion inside double quotes: `"`, `\`, `$` and `` ` `` are escaped,
     /// everything else (newlines included) stays as it is.

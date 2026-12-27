@@ -289,7 +289,7 @@ final class ShellTests: XCTestCase {
         try await PythonRuntime.warmUp(in: sandbox.url)
         let piped = try await runShell("python3 -c \"print(1)\" | wc -l", cwd: sandbox.path)
         XCTAssertEqual(piped.code, ShellExitCode.ok, piped.output)
-        XCTAssertEqual(piped.output, "1\n", piped.output)
+        XCTAssertEqual(piped.output.trimmingCharacters(in: .whitespacesAndNewlines), "1", piped.output)
 
         let redirected = try await runShell("python3 -c \"print(1)\" 2>/dev/null", cwd: sandbox.path)
         XCTAssertEqual(redirected.code, ShellExitCode.usage, redirected.output)

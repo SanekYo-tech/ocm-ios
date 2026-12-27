@@ -1694,22 +1694,26 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
             } else if (update) {
                 rc = git_index_update_all(index, rel.count ? &sa : NULL, countMatch, &count);
             } else {
-                rc = git_index_add_all(index, &sa, GIT_INDEX_ADD_CHECK_PATHSPEC, countMatch, &count);
+                // No CHECK_PATHSPEC: libgit2 gives up on the whole list with an error as soon
+                // as one path is ignored. git stages the rest and names the ignored ones below.
+                rc = git_index_add_all(index, &sa, GIT_INDEX_ADD_DEFAULT, countMatch, &count);
             }
             if (rc != 0) {
                 fail(out, lastGitError());
-            } else if (count == 0 && !all && !update && allFiles) {
-                // Nothing was staged. libgit2 reports only the paths whose entry changed, so a
-                // tracked file that is already up to date lands here too, and git says nothing
-                // for it. What is neither tracked nor changed is refused as ignored, in git's words.
+            } else {
+                if (git_index_write(index) != 0) fail(out, lastGitError());
+                // A tracked file that is already up to date is simply not counted (git says
+                // nothing for it); a path that is neither tracked nor ignored does not exist
+                // here. What matches .gitignore is named the way git names it, status 1.
                 NSMutableArray<NSString *> *ignored = [NSMutableArray array];
-                for (NSString *p in specs) {
-                    NSString *relative = repoRelative(repo, workDir, p);
-                    const git_index_entry *entry = relative ? git_index_get_bypath(index, relative.UTF8String, 0) : NULL;
-                    if (entry) continue;
-                    int isIgnored = 0;
-                    if (relative && git_ignore_path_is_ignored(&isIgnored, repo, relative.UTF8String) == 0 && isIgnored) {
-                        [ignored addObject:p];
+                if (!all && !update) {
+                    for (NSString *p in specs) {
+                        NSString *relative = repoRelative(repo, workDir, p);
+                        if (!relative || git_index_get_bypath(index, relative.UTF8String, 0) != NULL) continue;
+                        int isIgnored = 0;
+                        if (git_ignore_path_is_ignored(&isIgnored, repo, relative.UTF8String) == 0 && isIgnored) {
+                            [ignored addObject:p];
+                        }
                     }
                 }
                 if (ignored.count) {
@@ -1718,10 +1722,8 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
                     [out appendString:@"hint: Use -f if you really want to add them (git add -f is not supported here)\n"];
                     gExit = 1;
                 }
-            } else if (git_index_write(index) != 0) {
-                fail(out, lastGitError());
+                if (gExit == 0 && count > 0) [out appendFormat:@"added %lu path(s)\n", (unsigned long)count];
             }
-            if (gExit == 0 && count > 0) [out appendFormat:@"added %lu path(s)\n", (unsigned long)count];
             freePathspec(&sa);
         }
         git_index_free(index);
