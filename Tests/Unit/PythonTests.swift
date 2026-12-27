@@ -121,9 +121,12 @@ final class PythonTests: XCTestCase {
         XCTAssertEqual(alive.text, "alive\n")
     }
 
-    /// pip ships inside the bundle. It needs no network to say what it is.
+    /// pip ships inside the bundle. It needs no network to say what it is, but it imports
+    /// the select module, and the binary modules do not load in every test host.
     func testPipReportsItsVersion() async throws {
         try await PythonRuntime.warmUp(in: sandbox.url)
+        let probe = try await runPython("python3 -c \"import select\"", cwd: sandbox.url)
+        try XCTSkipIf(probe.code != ShellExitCode.ok, "the binary modules do not load here, and pip needs select: \(probe.text)")
         let out = try await runPython("python3 -m pip --version", cwd: sandbox.url)
         XCTAssertEqual(out.code, ShellExitCode.ok, out.text)
         XCTAssertTrue(out.text.contains("pip 26."), out.text)

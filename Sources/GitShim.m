@@ -369,8 +369,8 @@ static int pushTransferProgress(unsigned int current, unsigned int total, size_t
     return gCancel ? GIT_EUSER : 0;
 }
 
-// Called with what the server would have to change, and only then: an up-to-date branch
-// means no call at all. Each update carries the tip the server announced before the push.
+// Called with every ref of the push, an up-to-date one included: each update carries the
+// tip the server announced before it, and equal tips mean there is nothing to send.
 // git2/remote.h: typedef struct git_push_update { char *src_refname; git_oid src; char *dst_refname; git_oid dst; } git_push_update;
 static int pushNegotiation(const git_push_update **updates, size_t len, void *payload) {
     if (gCancel) return GIT_EUSER;
@@ -1135,14 +1135,15 @@ static void runPush(git_repository *repo, NSArray<NSString *> *args, NSMutableSt
         } else if (rc != 0) {
             transferFailed(@"push", rc, transfer, url);
         } else {
-            // The negotiation ran, so the server was behind: its tip then tells an update
-            // from a new branch. No negotiation means there was nothing to send.
+            // The server's tip before the push tells an update from a new branch, and from
+            // nothing to send.
             git_oid before = transfer.remoteBefore;
             BOOL hadBefore = transfer.negotiated && !git_oid_is_zero(&before);
+            BOOL same = (transfer.negotiated && localOid && git_oid_equal(&before, localOid));
             if (transfer.rejectedRefs > 0) {
                 [out appendFormat:@"To %@\n ! [rejected]        %@ -> %@ (%@)\n", url, branchName, branchName, transfer.rejectReason ?: @""];
                 errorLine(out, [NSString stringWithFormat:@"failed to push some refs to '%@'", url]);
-            } else if (transfer.negotiated) {
+            } else if (transfer.negotiated && !same) {
                 if (hadBefore) {
                     [out appendFormat:@"To %@\n   %@..%@  %@ -> %@\n", url, shortOID(&before), shortOID(localOid), branchName, branchName];
                 } else {
