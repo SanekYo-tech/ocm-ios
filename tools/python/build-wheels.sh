@@ -118,7 +118,9 @@ make_cross_venv() {  # $XVENV: a macOS venv that reports itself as an iOS device
   [ -d "$slice/platform-config/$MULTIARCH" ] || die "no platform-config/$MULTIARCH in BeeWare's package"
   rm -rf "$XVENV"
   "$BUILD_PYTHON" -m venv "$XVENV"
-  "$XVENV/bin/python" -m pip install --quiet --upgrade setuptools wheel > "$LOGS/xvenv-pip.log" 2>&1
+  # Cython for the cross venv itself (a macOS binary, but it only writes C): the pyyaml sdist
+  # ships yaml/_yaml.pyx, not the generated C file, and for 3.13 its pyproject asks for Cython.
+  "$XVENV/bin/python" -m pip install --quiet --upgrade setuptools wheel "cython>=3.0" > "$LOGS/xvenv-pip.log" 2>&1
   "$XVENV/bin/python" "$slice/platform-config/$MULTIARCH/make_cross_venv.py" "$XVENV" >> "$LOGS/xvenv-pip.log" 2>&1 \
     || die "make_cross_venv failed; see $LOGS/xvenv-pip.log"
   # The same PATH cibuildwheel uses: nothing of Homebrew, so no macOS library leaks in.
