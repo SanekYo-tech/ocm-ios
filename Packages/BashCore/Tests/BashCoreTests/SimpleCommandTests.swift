@@ -2,20 +2,23 @@ import XCTest
 @testable import BashCore
 
 // Helpers for the structural tests: an input, and the tree as `TreePrinter` prints it.
-func expect(_ input: String, _ expected: String, file: StaticString = #filePath, line: UInt = #line) throws {
-    let program = try BashParser.parse(input)
+func expect(_ input: String, _ expected: String, options: BashParserOptions = BashParserOptions(),
+            file: StaticString = #filePath, line: UInt = #line) throws {
+    let program = try BashParser.parse(input, options: options)
     XCTAssertEqual(TreePrinter.printed(program), expected, "input: \(TreePrinter.quoted(input))", file: file, line: line)
 }
 
-func expectTable(_ cases: [(String, String)], file: StaticString = #filePath, line: UInt = #line) throws {
+func expectTable(_ cases: [(String, String)], options: BashParserOptions = BashParserOptions(),
+                 file: StaticString = #filePath, line: UInt = #line) throws {
     for (input, expected) in cases {
-        try expect(input, expected, file: file, line: line)
+        try expect(input, expected, options: options, file: file, line: line)
     }
 }
 
-func parseError(_ input: String, file: StaticString = #filePath, line: UInt = #line) throws -> BashSyntaxError {
+func parseError(_ input: String, options: BashParserOptions = BashParserOptions(),
+                file: StaticString = #filePath, line: UInt = #line) throws -> BashSyntaxError {
     do {
-        let program = try BashParser.parse(input)
+        let program = try BashParser.parse(input, options: options)
         XCTFail("expected a syntax error for \(TreePrinter.quoted(input)), got \(TreePrinter.printed(program))", file: file, line: line)
     } catch let error as BashSyntaxError {
         return error
@@ -25,8 +28,8 @@ func parseError(_ input: String, file: StaticString = #filePath, line: UInt = #l
 
 /// The script fails to parse with exactly bash's message, at the given position.
 func expectError(_ input: String, _ message: String, atLine: Int? = nil, column: Int? = nil,
-                 file: StaticString = #filePath, line: UInt = #line) throws {
-    let error = try parseError(input, file: file, line: line)
+                 options: BashParserOptions = BashParserOptions(), file: StaticString = #filePath, line: UInt = #line) throws {
+    let error = try parseError(input, options: options, file: file, line: line)
     XCTAssertEqual(error.message, message, "input: \(TreePrinter.quoted(input))", file: file, line: line)
     if let atLine = atLine, let column = column {
         XCTAssertEqual(error.position, BashSourcePosition(line: atLine, column: column), "input: \(TreePrinter.quoted(input))", file: file, line: line)

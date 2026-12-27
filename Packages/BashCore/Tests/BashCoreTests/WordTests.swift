@@ -83,7 +83,7 @@ final class WordTests: XCTestCase {
             ("echo $(printf '%s' a)b", "(program (echo <$((program (printf <'%s'> a)@1:8))b>)@1:1)"),
             ("echo $(cat <<EOF\nbody\nEOF\n)", "(program (echo $((program (cat <<EOF{body\\n})@1:8)))@1:1)"),
             ("echo \"[$(cat <<EOF; echo hi)]\"\nbody\nEOF\necho after",
-             "(program (echo <\"[$((program (cat <<EOF{body\\n})@1:10 (echo hi)@1:21))]\">)@1:1) (echo after)@4:1)"),
+             "(program (echo <\"[$((program (cat <<EOF{body\\n})@1:10 (echo hi)@1:21))]\">)@1:1 (echo after)@4:1)"),
         ])
     }
 
@@ -101,7 +101,7 @@ final class WordTests: XCTestCase {
     func testProcessSubstitution() throws {
         try expectTable([
             ("<(cmd)", "(program (<((program (cmd)@1:3)))@1:1)"),
-            (">(cmd)", "(program (" + ">(" + "((program (cmd)@1:3)))" + "@1:1)"),
+            (">(cmd)", "(program (>((program (cmd)@1:3)))@1:1)"),
             ("x=<(cmd)", "(program (x=<((program (cmd)@1:5)))@1:1)"),
             ("echo pre<(echo x)", "(program (echo <pre<((program (echo x)@1:11))>)@1:1)"),
             ("echo \"<(cmd)\"", "(program (echo <\"<(cmd)\">)@1:1)"),

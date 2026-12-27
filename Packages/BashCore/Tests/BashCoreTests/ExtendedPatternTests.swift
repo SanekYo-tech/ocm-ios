@@ -4,6 +4,15 @@ import XCTest
 // Checked against bash 5.2: each valid script parses to the tree shown, each invalid one
 // fails with bash's message (what `bash -n` prints) at the place named.
 final class ExtendedPatternTests: XCTestCase {
+    /// The `extglob` option, as `bash -O extglob` has it.
+    static let extglob = BashParserOptions(extendedGlobbing: true)
+
+    /// `expectError` with the `extglob` option.
+    private func expectPatternError(_ input: String, _ message: String, atLine: Int, column: Int,
+                                    file: StaticString = #filePath, line: UInt = #line) throws {
+        try expectError(input, message, atLine: atLine, column: column, options: ExtendedPatternTests.extglob, file: file, line: line)
+    }
+
     func testPatterns() throws {
         // With the `extglob` option, as bash was run with `-O extglob`; the trees were reviewed by hand.
         try expectTable([
@@ -100,29 +109,29 @@ final class ExtendedPatternTests: XCTestCase {
             ("echo a|@(b)", "(program [(echo a) | (\"@(b)\")]@1:1)"),
             ("printf '[%s]' *.@(txt|dat); echo; printf '[%s]' !(b*).txt; echo; printf '[%s]' +(a|b).txt; echo; printf '[%s]' ?(a).txt; echo", "(program (printf <'[%s]'> \"*.@(txt|dat)\")@1:1 (echo)@1:29 (printf <'[%s]'> \"!(b*).txt\")@1:35 (echo)@1:60 (printf <'[%s]'> \"+(a|b).txt\")@1:66 (echo)@1:92 (printf <'[%s]'> \"?(a).txt\")@1:98 (echo)@1:122)"),
             ("shopt -p extglob; case foo in @(foo|bar)) echo eg;; esac; case foo in f+(o)) echo plus;; esac; case foo in ?(foo)) echo opt;; esac; case bar in !(foo)) echo not-foo;; esac; case baz in *(a)) echo star-a;; *) echo star-default;; esac", "(program (shopt -p extglob)@1:1 (case foo(item \"@(foo|bar)\" (program (echo eg)@1:43) ;;))@1:19 (case foo(item \"f+(o)\" (program (echo plus)@1:78) ;;))@1:59 (case foo(item \"?(foo)\" (program (echo opt)@1:116) ;;))@1:96 (case bar(item \"!(foo)\" (program (echo not-foo)@1:153) ;;))@1:133 (case baz(item \"*(a)\" (program (echo star-a)@1:192) ;;) (item \"*\" (program (echo star-default)@1:209) ;;))@1:174)"),
-        ])
+        ], options: ExtendedPatternTests.extglob)
     }
 
     func testErrors() throws {
-        try expectError("echo @(a)b)", "syntax error near unexpected token `)'", atLine: 1, column: 11)
-        try expectError("echo @(a", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
-        try expectError("echo @(a<(b)", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
-        try expectError("echo @(a\\)(b)", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
-        try expectError("echo [a](b)", "syntax error near unexpected token `('", atLine: 1, column: 9)
-        try expectError("echo ! (b)", "syntax error near unexpected token `('", atLine: 1, column: 8)
-        try expectError("echo !(b)!(", "unexpected EOF while looking for matching `)'", atLine: 1, column: 11)
-        try expectError("echo a!(b", "unexpected EOF while looking for matching `)'", atLine: 1, column: 8)
-        try expectError("echo a@(", "unexpected EOF while looking for matching `)'", atLine: 1, column: 8)
-        try expectError("echo !(", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
-        try expectError("echo @(", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
-        try expectError("echo a@(b))", "syntax error near unexpected token `)'", atLine: 1, column: 11)
-        try expectError("echo ((a))", "syntax error near unexpected token `('", atLine: 1, column: 7)
-        try expectError("echo a=(b)", "syntax error near unexpected token `('", atLine: 1, column: 8)
-        try expectError("echo @(a\\", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
-        try expectError("echo !+-(a)", "syntax error near unexpected token `('", atLine: 1, column: 9)
-        try expectError("echo @\\(a)", "syntax error near unexpected token `)'", atLine: 1, column: 10)
-        try expectError("echo @(a\"", "unexpected EOF while looking for matching `\"'", atLine: 1, column: 9)
-        try expectError("echo @(a`", "unexpected EOF while looking for matching ``'", atLine: 1, column: 9)
+        try expectPatternError("echo @(a)b)", "syntax error near unexpected token `)'", atLine: 1, column: 11)
+        try expectPatternError("echo @(a", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
+        try expectPatternError("echo @(a<(b)", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
+        try expectPatternError("echo @(a\\)(b)", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
+        try expectPatternError("echo [a](b)", "syntax error near unexpected token `('", atLine: 1, column: 9)
+        try expectPatternError("echo ! (b)", "syntax error near unexpected token `('", atLine: 1, column: 8)
+        try expectPatternError("echo !(b)!(", "unexpected EOF while looking for matching `)'", atLine: 1, column: 11)
+        try expectPatternError("echo a!(b", "unexpected EOF while looking for matching `)'", atLine: 1, column: 8)
+        try expectPatternError("echo a@(", "unexpected EOF while looking for matching `)'", atLine: 1, column: 8)
+        try expectPatternError("echo !(", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
+        try expectPatternError("echo @(", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
+        try expectPatternError("echo a@(b))", "syntax error near unexpected token `)'", atLine: 1, column: 11)
+        try expectPatternError("echo ((a))", "syntax error near unexpected token `('", atLine: 1, column: 7)
+        try expectPatternError("echo a=(b)", "syntax error near unexpected token `('", atLine: 1, column: 8)
+        try expectPatternError("echo @(a\\", "unexpected EOF while looking for matching `)'", atLine: 1, column: 7)
+        try expectPatternError("echo !+-(a)", "syntax error near unexpected token `('", atLine: 1, column: 9)
+        try expectPatternError("echo @\\(a)", "syntax error near unexpected token `)'", atLine: 1, column: 10)
+        try expectPatternError("echo @(a\"", "unexpected EOF while looking for matching `\"'", atLine: 1, column: 9)
+        try expectPatternError("echo @(a`", "unexpected EOF while looking for matching ``'", atLine: 1, column: 9)
     }
 
     func testWithoutTheOption() throws {

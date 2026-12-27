@@ -463,7 +463,7 @@ extension BashLexer {
         let closeToken: BashToken
         do {
             let parser = try BashTokenParser(lexer: self)
-            (program, closeToken) = try parser.parseNestedBody(openPosition: openPosition)
+            (program, closeToken) = try parser.parseNestedBody()
         } catch {
             restoreState(saved)
             // Inside a substitution the end of the input is the missing `)`, whatever was
