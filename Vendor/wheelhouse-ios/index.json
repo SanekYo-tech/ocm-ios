@@ -20,8 +20,8 @@
     },
     {
       "requirement": "numpy==2.5.5",
-      "status": "FAILED",
-      "source": "cibuildwheel; see /Users/runner/work/_temp/python-wheels/logs/cibw-numpy.log"
+      "status": "ok",
+      "source": "built with cibuildwheel"
     },
     {
       "requirement": "msgpack==1.2.4",
@@ -41,7 +41,7 @@
     {
       "requirement": "pyyaml==6.0.5",
       "status": "FAILED",
-      "source": "libyaml did not build; see /Users/runner/work/_temp/python-wheels/logs/libyaml.log"
+      "source": "setup.py bdist_wheel; see /Users/runner/work/_temp/python-wheels/logs/legacy-pyyaml.log"
     },
     {
       "requirement": "lxml==6.2.1",
@@ -58,7 +58,11 @@
     },
     {
       "wheel": "msgpack-1.2.4-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
-      "bytes": 87638
+      "bytes": 87636
+    },
+    {
+      "wheel": "numpy-2.5.5-cp313-cp313-ios_17_0_arm64_iphoneos.whl",
+      "bytes": 6629343
     },
     {
       "wheel": "pillow-13.0.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
@@ -70,11 +74,11 @@
     },
     {
       "wheel": "regex-2026.12.28-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
-      "bytes": 297148
+      "bytes": 297142
     },
     {
       "wheel": "ujson-6.1.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
-      "bytes": 51311
+      "bytes": 51300
     }
   ]
 }
