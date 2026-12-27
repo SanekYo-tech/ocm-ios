@@ -1,0 +1,32 @@
+# The Linux box in which the iOS project is checked without a Mac.
+#
+#   docker build -t ocm-devbox:latest dev            (or: powershell -File dev\devbox.ps1 build)
+#
+# Everything here builds and runs the portable parts of the app and of the tools being
+# ported: the C libraries, the command-line sources, the scripts. The iOS slices themselves
+# still need Xcode; this box is for everything before that.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential clang lld libc++-dev libc++abi-dev cmake ninja-build make \
+        git autoconf automake libtool libtool-bin pkg-config meson bison flex gperf \
+        perl texinfo gettext autopoint po-debconf re2c nasm yasm byacc \
+        python3 python3-pip python3-venv python3-dev ruby \
+        curl wget ca-certificates xz-utils zstd lzma bzip2 unzip zip tar cpio file rsync \
+        strace ltrace lsof procps psmisc tree jq locales tzdata \
+        libssl-dev zlib1g-dev libzstd-dev liblzma-dev libbz2-dev liblz4-dev libarchive-dev \
+        libnghttp2-dev libidn2-0-dev libpsl-dev libbrotli-dev libgnutls28-dev \
+        libssh2-1-dev libssh-dev libexpat1-dev libxml2-dev libsqlite3-dev libffi-dev \
+        libncurses-dev libreadline-dev libcap-dev libattr1-dev libacl1-dev libseccomp-dev \
+        libpcre2-dev libuv1-dev libjson-c-dev libelf-dev libdw-dev libmount-dev libblkid-dev \
+        uuid-dev libsodium-dev libmbedtls-dev libevent-dev libicu-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && localedef -i en_US -c -f UTF-8 en_US.UTF-8 \
+    && localedef -i ru_RU -c -f UTF-8 ru_RU.UTF-8
+
+# The compiler of the shell scripts.
+COPY --from=koalaman/shellcheck:stable /bin/shellcheck /usr/local/bin/shellcheck
+
+WORKDIR /work
+CMD ["sleep", "infinity"]

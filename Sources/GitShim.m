@@ -371,13 +371,13 @@ static int pushTransferProgress(unsigned int current, unsigned int total, size_t
 
 // Called with what the server would have to change, and only then: an up-to-date branch
 // means no call at all. Each update carries the tip the server announced before the push.
-// git2/remote.h: typedef struct git_push_update { char *src_ref_id; git_oid src_oid; char *dst_ref_id; git_oid dst_oid; } git_push_update;
+// git2/remote.h: typedef struct git_push_update { char *src_refname; git_oid src; char *dst_refname; git_oid dst; } git_push_update;
 static int pushNegotiation(const git_push_update **updates, size_t len, void *payload) {
     if (gCancel) return GIT_EUSER;
     OCMGitTransferContext *transfer = (__bridge OCMGitTransferContext *)payload;
     if (len > 0 && updates && updates[0]) {
         transfer.negotiated = YES;
-        transfer.remoteBefore = updates[0]->src_oid;
+        transfer.remoteBefore = updates[0]->src;
     }
     return 0;
 }
