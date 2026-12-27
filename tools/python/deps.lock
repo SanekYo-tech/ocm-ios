@@ -1,0 +1,23 @@
+# sha256 of every file tools/python/build-static-cpython.sh downloads. Format: name|version|target|sha256
+# target is '-' for files that do not depend on a target. Regenerate with tools/python/update-deps-lock.ps1.
+cpython|3.13.18|-|99dbc847fb6a3fb26358370fb4c591215864116ebb584f2b89ab0b74c51dfa2a
+beeware|3.13-b20|-|565a838f91b0f3382db19fd26c14b4489551fb888ecafb843f6418afb8bcb97c
+beeware|3.13-b18|-|fd89c679ce3bf820368add37ea6c8dd4b1263109726b9e61b01d3ec8c7bd2448
+bzip2|1.0.8-2|iphoneos.arm64|0b2abc502c01f98fedf2391bfe7cb37e9f3164f092457e1dcbc4d54ffec73a9c
+bzip2|1.0.8-2|iphonesimulator.arm64|8ebd67806f31936ea2f55f42a3a213263937d4a78b43eb5f7e831ac5bbc220c8
+bzip2|1.0.8-2|iphonesimulator.x86_64|fabae16351580b48604d35b8edb736927e0350004aa5f568cba22975b6e2c93f
+xz|5.6.4-2|iphoneos.arm64|81122ec17de37ade2c2ff79eb36924e6ffae6f0454af9aad0eb801cd18ec12f3
+xz|5.6.4-2|iphonesimulator.arm64|cd74e6ceff13158fb1e4052a75e55c83bcfa78f95df841fa2cffacc4695767ab
+xz|5.6.4-2|iphonesimulator.x86_64|d77060fccbb02ed876b47791ede3dcd9415c831eb6459a4d281800d4346c45e6
+mpdecimal|4.0.0-2|iphoneos.arm64|ae5fda992ee096cec0b011bdf34d8fd7c107bd250793f755d1b3418221167f9e
+mpdecimal|4.0.0-2|iphonesimulator.arm64|1059a5821f1abed94c564af194be347ebc78c68944fb3c2598b480790667d6b7
+mpdecimal|4.0.0-2|iphonesimulator.x86_64|dc39543c85afb21534e818c9553de474dbf42b91fe1fd62c487cc4c0ecef7145
+openssl|3.5.10-1|iphoneos.arm64|79635211e1ae8265d73fd1aa0dc2386bcb8d4779b1f67b742c33e7404f7067c3
+openssl|3.5.10-1|iphonesimulator.arm64|991f3729f0f6a7cbace8206a0eb5291021243b2ce555eb0e945f4de21b746f93
+openssl|3.5.10-1|iphonesimulator.x86_64|55c4ce7f8e9ad219fead5363da876dd1a944839599530c840c20e349f4130840
+libffi|3.4.7-2|iphoneos.arm64|4b20898346fb5b0875f30596d98a62d418acc225ad0a518fdf440d8496ec6b71
+libffi|3.4.7-2|iphonesimulator.arm64|f53aa93753df9ba910c2895da017f3313bb0cf8bb88b7e6992bf3aacd3b4342d
+libffi|3.4.7-2|iphonesimulator.x86_64|77059c87664b8aeb7f83974c01690e6e31f2472aba3b464f6fa6c78f095f08bf
+openssl|3.5.9-1|iphoneos.arm64|aa8c3a96138a5650f51a1416076f947fec9ae7a5fba83afb0015fefe314107dc
+openssl|3.5.9-1|iphonesimulator.arm64|3617fe2d80bb2f0cd981f39d32b0bd651c36b86efe71b9d4025ca3befd229461
+openssl|3.5.9-1|iphonesimulator.x86_64|bd27471f292d501906a6d7ee36ce8ffe4d39ebb1c00ffe3c06e679b090d13f4d

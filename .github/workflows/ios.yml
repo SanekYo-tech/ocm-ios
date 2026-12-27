@@ -5,7 +5,9 @@ on:
     # A branch builds only when asked: push the commit to a `check/*` branch, or run the
     # workflow by hand from the Actions page. Every push to main builds and publishes.
     branches: [main, 'check/**']
-    paths-ignore: ['**/*.md', 'LICENSE', '.gitignore']
+    # Tooling and local checks (tools/, dev/, the Python engine workflow) do not touch the app.
+    paths-ignore: ['**/*.md', 'LICENSE', '.gitignore', 'tools/**', 'dev/**',
+                   '.github/workflows/python-engine.yml']
   pull_request:
   workflow_dispatch:
 

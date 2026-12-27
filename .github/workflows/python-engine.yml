@@ -1,0 +1,283 @@
+name: Python engine
+
+# Manual only. macOS runners cost ten times a Linux minute and a build here takes
+# 45-60 minutes, so nothing in this file runs on a push.
+#
+#   job=engine  CPython with every stdlib extension module compiled into libpython,
+#               plus the stdlib tree without lib-dynload. Release: python-ios-static-<cpython>-<run>
+#   job=wheels  The iOS wheelhouse: native packages turned into PyExt_*.framework
+#               bundles with a manifest for _ocm_extfinder. Release: wheels-ios-<run>
+#
+# Fetching a release into the app: tools/python/fetch-python-engine.ps1,
+# tools/python/fetch-wheelhouse.ps1. How and why: tools/python/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "What to build"
+        type: choice
+        options: [engine, wheels]
+        default: engine
+      cpython:
+        description: "engine: CPython release to build"
+        type: string
+        default: "3.13.18"
+      beeware_ref:
+        description: "engine: Python-Apple-support tag that patches this CPython (3.13-b20 = 3.13.18)"
+        type: string
+        default: "3.13-b20"
+      force:
+        description: "engine: build and publish even when the release tag already exists"
+        type: boolean
+        default: false
+      simulator_x86_64:
+        description: "engine: also build the x86_64 simulator slice (the simulator tests on Intel hosts need it; about 15 minutes more)"
+        type: boolean
+        default: true
+      simulator_test:
+        description: "engine: import the binary modules on a simulator after the build"
+        type: choice
+        options: [optional, required, off]
+        default: optional
+      wheel_set:
+        description: "wheels: core (C packages) or all (plus the Rust packages)"
+        type: choice
+        options: [core, all]
+        default: core
+      wheel_packages:
+        description: "wheels: extra requirements to build, space-separated"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  # Two builds of the same kind would publish the same tag; queue them instead.
+  group: python-engine-${{ github.event.inputs.job }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  engine:
+    if: inputs.job == 'engine'
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    env:
+      CPYTHON: ${{ inputs.cpython }}
+      BEEWARE_REF: ${{ inputs.beeware_ref }}
+      SIMULATOR_TEST: ${{ inputs.simulator_test }}
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      exists: ${{ steps.release.outputs.exists }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          lfs: false
+
+      - name: Name and check the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          tag="python-ios-static-${CPYTHON}-${GITHUB_RUN_NUMBER}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" != "true" ] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::release $tag already exists; pass force=true to build again"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Select Xcode
+        if: steps.release.outputs.exists != 'true'
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$XCODE_APP" ]; then XCODE_APP="$(ls -d /Applications/Xcode*.app | sort -V | tail -n1)"; fi
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphonesimulator --show-sdk-version
+
+      - name: Build Python for the host
+        # CPython cross builds with --with-build-python: a macOS Python of the same
+        # minor version that runs the build scripts.
+        if: steps.release.outputs.exists != 'true'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Restore downloaded sources
+        id: cache
+        if: steps.release.outputs.exists != 'true'
+        # About 45 MB of tarballs. The build trees (several GB) are rebuilt every time:
+        # caching them costs more than a clean build gains.
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/python-engine/downloads
+          key: python-engine-sources-${{ inputs.cpython }}-${{ inputs.beeware_ref }}-${{ hashFiles('tools/python/deps.lock') }}
+
+      - name: Build
+        if: steps.release.outputs.exists != 'true'
+        env:
+          WORK: ${{ runner.temp }}/python-engine
+          OUT: ${{ runner.temp }}/python-engine/out
+          TARGETS: iphoneos.arm64 iphonesimulator.arm64 ${{ inputs.simulator_x86_64 == true && 'iphonesimulator.x86_64' || '' }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          chmod +x tools/python/build-static-cpython.sh
+          tools/python/build-static-cpython.sh
+
+      - name: Job summary
+        if: steps.release.outputs.exists != 'true'
+        run: cat "$RUNNER_TEMP/python-engine/out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect the artifacts of the build
+        if: steps.release.outputs.exists != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-ios-static
+          path: ${{ runner.temp }}/python-engine/out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Collect the logs
+        # Tens of thousands of lines per target: kept for two weeks, not printed.
+        if: always() && steps.release.outputs.exists != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-ios-static-logs
+          path: ${{ runner.temp }}/python-engine/logs/*
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Keep the downloaded sources for the next run
+        if: always() && steps.release.outputs.exists != 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/python-engine/downloads
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  publish-engine:
+    needs: engine
+    if: inputs.job == 'engine' && needs.engine.outputs.exists != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download the build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: python-ios-static
+          path: ${{ runner.temp }}/release
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.engine.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd "${{ runner.temp }}/release"
+          ls -la
+          cat SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Static CPython ${{ inputs.cpython }} for iOS (build ${{ github.run_number }})" \
+            --notes-file summary.md \
+            Python.xcframework.tar.gz stdlib-python*.tar.gz BUILDINFO.json verification.json SHA256SUMS summary.md
+
+  wheels:
+    if: inputs.job == 'wheels'
+    runs-on: macos-15-intel
+    timeout-minutes: 200
+    env:
+      WHEEL_SET: ${{ inputs.wheel_set }}
+      WHEEL_PACKAGES: ${{ inputs.wheel_packages }}
+    outputs:
+      tag: wheels-ios-${{ github.run_number }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          lfs: false
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$XCODE_APP" ]; then XCODE_APP="$(ls -d /Applications/Xcode*.app | sort -V | tail -n1)"; fi
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Python for the host
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Build the wheels
+        env:
+          WORK: ${{ runner.temp }}/python-wheels
+        run: |
+          set -euo pipefail
+          chmod +x tools/python/build-wheels.sh
+          tools/python/build-wheels.sh
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/python-wheels/out/summary.md" ]; then cat "$RUNNER_TEMP/python-wheels/out/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Collect the wheelhouse
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wheelhouse-ios
+          path: ${{ runner.temp }}/python-wheels/release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Collect the logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wheelhouse-ios-logs
+          path: ${{ runner.temp }}/python-wheels/logs/*
+          if-no-files-found: ignore
+          retention-days: 14
+
+  publish-wheels:
+    needs: wheels
+    if: inputs.job == 'wheels'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download the wheelhouse
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wheelhouse-ios
+          path: ${{ runner.temp }}/release
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: wheels-ios-${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          cd "${{ runner.temp }}/release"
+          ls -la
+          shasum -a 256 -c SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "iOS wheelhouse (build ${{ github.run_number }})" \
+            --notes-file summary.md \
+            wheelhouse-ios-*.tar.gz PyExtManifest.json index.json SHA256SUMS summary.md
