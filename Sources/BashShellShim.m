@@ -489,6 +489,7 @@ static void *OCMBashJoinMain(void *argument) {
     [_lock unlock];
 
     // The command's cleanup has finished; its streams and session are ours to release.
+    NSLog(@"[fd] wait pid %d: closing %d %d %d", _processID, _input ? fileno(_input) : -1, _output ? fileno(_output) : -1, _error ? fileno(_error) : -1);
     if (_input != NULL) { fclose(_input); _input = NULL; }
     if (_output != NULL) { fclose(_output); _output = NULL; }
     if (_error != NULL) { fclose(_error); _error = NULL; }
@@ -510,12 +511,14 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
                                    int32_t standardError) {
     if (argv.count == 0 || argv[0].length == 0) return nil;
     OCMBashSetup();
+    NSLog(@"[fd] spawn %@: request fds %d %d %d", argv[0], standardInput, standardOutput, standardError);
     OCMBashArmCrashReporter();
     NSString *commandLine = OCMBashCommandLine(argv);
     NSDictionary<NSString *, NSString *> *wanted = OCMBashParseEnvironment(environment);
     FILE *input = OCMBashStreamForDescriptor(standardInput, "rb", "rb");
     FILE *output = OCMBashStreamForDescriptor(standardOutput, "wb", "wb");
     FILE *error = OCMBashStreamForDescriptor(standardError, "wb", "wb");
+    NSLog(@"[fd] spawn %@: dup fds %d %d %d", argv[0], input ? fileno(input) : -1, output ? fileno(output) : -1, error ? fileno(error) : -1);
     if (input == NULL || output == NULL || error == NULL) {
         if (input != NULL) fclose(input);
         if (output != NULL) fclose(output);

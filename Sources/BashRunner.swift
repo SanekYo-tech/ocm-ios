@@ -395,6 +395,7 @@ class BashAppProcess: BashAppTracked, @unchecked Sendable {
         condition.lock()
         condition.broadcast()
         condition.unlock()
+        NSLog("[fd] app process %d: closing %d %d %d", identifier, descriptors.input, descriptors.output, descriptors.error)
         descriptors.close()
         onFinished?()
     }
@@ -450,6 +451,7 @@ final class PythonAppProcess: BashAppProcess, @unchecked Sendable {
     }
 
     override func run() -> Int32 {
+        NSLog("[fd] python process %d: fds in=%d out=%d err=%d", identifier, descriptors.input, descriptors.output, descriptors.error)
         let inputBytes = AppPOSIX.readAll(descriptors.input)
         if isStopRequested { return 130 }
         let words = isPip ? ["python3", "-m", "pip"] + Array(arguments.dropFirst()) : arguments
