@@ -1,0 +1,37 @@
+From: tools/wasi
+Subject: bzip2.c: copying the timestamps and the mode onto the archive is best effort
+
+After compressing to a file, bzip2 copies the timestamps and the mode of the
+input onto the output and treats a failure there as an I/O error: "I/O or other
+error, bailing out", exit status 1, and cleanUpAndFail() deletes the output.
+WASI preview 1 has no permission bits, and a host answers ENOSYS (wasi-libc)
+or EINVAL (ios_system's utime) although the file is complete; the first version
+of this patch tolerated only ENOSYS, so in-place zip2 FILE still destroyed
+its own archive on the device. Like the fchown() right below, both are best
+effort now.
+--- a/bzip2.c	2019-07-13 17:50:05.000000000 +0000
++++ b/bzip2.c	2026-12-27 16:37:09.495099725 +0000
+@@ -1057,7 +1057,10 @@
+    uTimBuf.modtime = fileMetaInfo.st_mtime;
+ 
+    retVal = utime ( dstName, &uTimBuf );
+-   ERROR_IF_NOT_ZERO ( retVal );
++   /* WASI (tools/wasi): copying the timestamps is best effort. A host
++      without file times answers ENOSYS or EINVAL although the file is
++      complete, and that is not an I/O error; the archive must survive. */
++   (void) retVal;
+ #  endif
+ }
+ 
+@@ -1068,7 +1071,10 @@
+    IntNative retVal;
+ 
+    retVal = fchmod ( fd, fileMetaInfo.st_mode );
+-   ERROR_IF_NOT_ZERO ( retVal );
++   /* WASI (tools/wasi): preview 1 has no permission bits; fchmod() answers
++      ENOSYS or EINVAL although the file is complete.  Like the fchown()
++      below, that is not an error. */
++   (void) retVal;
+ 
+    (void) fchown ( fd, fileMetaInfo.st_uid, fileMetaInfo.st_gid );
+    /* chown() will in many cases return with EPERM, which can

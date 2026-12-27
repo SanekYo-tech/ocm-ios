@@ -125,7 +125,7 @@ final class WasiUtilitiesTests: XCTestCase {
         XCTAssertEqual(silent.output, "1\n", silent.output)
 
         let shorter = try await run("cmp equal.txt longer.txt; echo $?", timeout: 5)
-        XCTAssertTrue(shorter.output.contains("EOF on equal.txt after byte 2"), shorter.output)
+        XCTAssertTrue(shorter.output.contains("cmp: EOF on 'equal.txt' after byte 2, in line 1"), shorter.output)
         XCTAssertTrue(shorter.output.hasSuffix("\n1\n"), shorter.output)
     }
 
@@ -210,7 +210,10 @@ final class WasiUtilitiesTests: XCTestCase {
         XCTAssertEqual(plain.code, ShellExitCode.ok, plain.output)
         XCTAssertEqual(plain.output, "._note.txt\nnote.txt\n")
 
-        let skipped = try await run("mkdir clean && tar -xf from-mac.tar --exclude='._*' -C clean && ls -1A clean")
+        // No quotes in the middle of the argument: ios_system unquotes only an argument that
+        // starts with a quote, so `--exclude='._*'` would reach tar with the quotes as part of
+        // the pattern. `._*` matches no file in the shell's directory, so the glob leaves it.
+        let skipped = try await run("mkdir clean && tar -xf from-mac.tar --exclude=._* -C clean && ls -1A clean")
         XCTAssertEqual(skipped.code, ShellExitCode.ok, skipped.output)
         XCTAssertEqual(skipped.output, "note.txt\n")
         let note = try await run("cat clean/note.txt")
@@ -228,13 +231,16 @@ final class WasiUtilitiesTests: XCTestCase {
         try sandbox.write("needle doc\n", named: "b.txt")
         try sandbox.write("nothing\n", named: "d.c")
 
-        let result = try await run("grep -rn --include='*.c' needle . | sort")
+        // `--include=*.c` without quotes: a quote inside an argument is kept by ios_system.
+        // The order of grep's recursion is the tool's own, so the lines are compared as a set.
+        let result = try await run("grep -rn --include=*.c needle .")
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
-        XCTAssertEqual(result.output, "./a.c:1:needle here\n./deep/c.c:1:needle deep\n")
+        XCTAssertEqual(Set(result.output.split(separator: "\n").map(String.init)),
+                       ["./a.c:1:needle here", "./deep/c.c:1:needle deep"])
 
-        let excluded = try await run("grep -rln --exclude-dir=deep needle . | sort")
+        let excluded = try await run("grep -rln --exclude-dir=deep needle .")
         XCTAssertEqual(excluded.code, ShellExitCode.ok, excluded.output)
-        XCTAssertEqual(excluded.output, "./a.c\n./b.txt\n")
+        XCTAssertEqual(Set(excluded.output.split(separator: "\n").map(String.init)), ["./a.c", "./b.txt"])
     }
 
     // MARK: environment

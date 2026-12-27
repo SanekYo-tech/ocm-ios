@@ -6,9 +6,9 @@
 # and then links the two programs itself to get the library order right.
 #
 # Patches (patches/bzip2/): 0001 copying the timestamps and the mode onto the
-# output is no longer an I/O error when utime()/fchmod() answer ENOSYS (as
-# they always do on WASI); before, every in-place `bzip2 FILE` deleted its
-# own archive with "I/O or other error, bailing out".
+# output is best effort: utime()/fchmod() answer ENOSYS (wasi-libc) or EINVAL
+# (ios_system) on WASI; before, every in-place `bzip2 FILE` deleted its own
+# archive with "I/O or other error, bailing out".
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 

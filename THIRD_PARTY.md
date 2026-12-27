@@ -146,7 +146,7 @@ The dSYM files are not included.
 
 ## Unix tools as WebAssembly (`Resources/wasm`)
 
-48 command-line tools compiled to WASI with wasi-sdk 34.0 by `tools/wasi`: the upstream
+51 command-line tools compiled to WASI with wasi-sdk 34.0 by `tools/wasi`: the upstream
 tarballs pinned by SHA-256 in `tools/wasi/versions.sh`, with the patches in
 `tools/wasi/patches`, rebuilt bit for bit by `tools/wasi/build.ps1`. They are separate
 programs the app runs as interpreted modules through the wasm3 of ios_system, not code
@@ -154,10 +154,10 @@ linked into the app. `Resources/wasm/MANIFEST.json` lists every module.
 
 | Group | Version | Tools | License |
 |---|---|---|---|
-| GNU coreutils | 9.13 | b2sum, base32, base64, basenc, cksum, comm, csplit, cut, dircolors, expand, expr, factor, fmt, fold, join, md5sum, nl, nproc, numfmt, od, paste, pathchk, pr, printf, ptx, realpath, seq, sha1sum, sha224sum, sha256sum, sha384sum, sha512sum, shred, split, tac, truncate, tsort, unexpand, yes | GPL-3.0-or-later |
+| GNU coreutils | 9.13 | [, b2sum, base32, base64, basenc, cksum, comm, csplit, cut, dircolors, expand, expr, factor, fmt, fold, join, md5sum, nl, nproc, numfmt, od, paste, pathchk, pr, printf, ptx, realpath, seq, sha1sum, sha224sum, sha256sum, sha384sum, sha512sum, shred, split, tac, test, truncate, tsort, unexpand, yes | GPL-3.0-or-later |
 | GNU diffutils | 3.12 | cmp | GPL-3.0-or-later |
 | GNU gzip | 1.15 | gzip | GPL-3.0-or-later |
-| bzip2 | 1.0.8 | bzip2 | BSD-like (the bzip2 LICENSE file) |
+| bzip2 | 1.0.8 | bzip2, bzip2recover | BSD-like (the bzip2 LICENSE file) |
 | Info-ZIP | zip 3.0, unzip 6.0 | unzip, zip | Info-ZIP license (BSD-like) |
 | GNU patch | 2.8.1 | patch | GPL-3.0-or-later |
 | xz | 5.8.5 | lzmainfo, xz, xzdec | 0BSD |
