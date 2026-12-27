@@ -1641,7 +1641,6 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
         NSMutableArray<NSString *> *rel = [NSMutableArray array];
         NSMutableArray<NSString *> *missing = [NSMutableArray array];
         NSCharacterSet *wildcards = [NSCharacterSet characterSetWithCharactersInString:@"*?["];
-        BOOL allFiles = specs.count > 0;
         for (NSString *p in specs) {
             // A path outside the work tree ends the command, in git's words, before
             // anything is staged.
@@ -1659,9 +1658,6 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
                     [missing addObject:p];
                     continue;
                 }
-                if (isDir) allFiles = NO;
-            } else {
-                allFiles = NO;
             }
             [rel addObject:relative];
         }
