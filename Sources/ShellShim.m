@@ -410,6 +410,10 @@ void OCMShellInit(NSString *root) {
                 ios_setenv("PATH", path.UTF8String, 1);
                 ios_setenv("LANG", "C.UTF-8", 1);
                 ios_setenv("TERM", "xterm-256color", 1);
+                // curl verifies TLS through OpenSSL, which has no default store on iOS: the
+                // bundle carries the Mozilla roots, for it as for Python.
+                NSString *roots = [[NSBundle mainBundle] pathForResource:@"cacert" ofType:@"pem"];
+                if (roots.length > 0) ios_setenv("SSL_CERT_FILE", roots.UTF8String, 1);
                 // The command list is loaded lazily; do it now, while only this thread runs.
                 (void)ios_executable("ls");
             }
@@ -455,7 +459,8 @@ static dispatch_once_t gCommandListOnce;
 
 // Known to fail on this device although the framework it is listed under is embedded.
 static BOOL OCMBrokenCommand(NSString *command) {
-    return [command isEqualToString:@"say"];
+    // `wol` is listed under network_ios, but that framework exports no entry point for it.
+    return [command isEqualToString:@"say"] || [command isEqualToString:@"wol"];
 }
 
 static void OCMEnsureCommandList(void) {

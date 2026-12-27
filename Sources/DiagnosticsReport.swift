@@ -288,7 +288,7 @@ final class DiagnosticsModel: ObservableObject {
     // MARK: 2. bundle
 
     nonisolated private static func bundle() async throws -> (ok: Bool, detail: String) {
-        let expected = ["ios_system", "files", "shell", "text", "awk", "tar", "lg2", "Python", "libssh2", "openssl"]
+        let expected = ["ios_system", "files", "shell", "text", "awk", "tar", "curl_ios", "network_ios", "lg2", "Python", "libssh2", "openssl"]
         let manager = FileManager.default
         let frameworks = Bundle.main.privateFrameworksPath ?? ""
         let present = Set((try? manager.contentsOfDirectory(atPath: frameworks)) ?? [])

@@ -351,10 +351,26 @@ final class ShellTests: XCTestCase {
             prepareShell()
             return OCMShellAvailableCommands()
         }
-        for name in ["cat", "ls", "wc", "tail", "touch", "head", "grep"] {
+        for name in ["cat", "ls", "wc", "tail", "touch", "head", "grep", "curl", "nc", "dig", "host", "ping"] {
             XCTAssertTrue(available.contains(name),
                           "not available on this device: \(name)\navailable: \(available.joined(separator: " "))")
         }
         XCTAssertEqual(OCMShellHasCommand("ocm-no-such-command"), .missing)
+    }
+
+    /// `curl` is a command framework of the same ios_system release; its TLS stack is the
+    /// OpenSSL this app embeds, with the roots the bundle carries.
+    func testCurlReportsItsVersion() async throws {
+        let result = try await runShell("curl --version", cwd: sandbox.path)
+        XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
+        XCTAssertTrue(result.output.contains("curl 8."), result.output)
+        XCTAssertTrue(result.output.contains("OpenSSL"), result.output)
+    }
+
+    func testCurlFetchesHTTPS() async throws {
+        try NetworkGate.require()
+        let result = try await runShell("curl -sS -o /dev/null -w '%{http_code}' https://opencode.ai/", cwd: sandbox.path, timeout: 40, bound: 60)
+        XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
+        XCTAssertTrue(result.output.hasPrefix("200") || result.output.hasPrefix("3"), result.output)
     }
 }

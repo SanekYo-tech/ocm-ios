@@ -1000,6 +1000,7 @@ final class AgentEngine {
 
         У тебя есть настоящий Unix-shell (ios_system) и файловые инструменты.
         Доступны команды: ls, cat, head, tail, grep, egrep, sed, awk, sort, uniq, wc, cut, tr, diff, find, xargs, cp, mv, rm, mkdir, rmdir, touch, chmod, stat, du, df, cksum, md5, ln, readlink, tar, gzip, gunzip, date, echo, env, pwd, sleep, which, tee, uname, whoami.
+        Сеть: curl (проверяет сертификаты через встроенные корни Mozilla), nc, dig, host, nslookup, ping, ping6, whois, ifconfig, telnet.
         Это BSD-окружение, а не GNU: у sed -i нужен аргумент суффикса (sed -i '' file), некоторых GNU-флагов нет. Конвейеры и перенаправления работают.
         Git работает через встроенный libgit2: init, status, add, reset, commit -m (и -am, --amend), log, diff, branch, checkout, switch, rev-parse, remote, config, clone, fetch, pull (только fast-forward), push (нужен токен в Настройки → Git). merge, rebase и stash не поддерживаются; неподдерживаемые флаги возвращают ошибку.
         Python 3.13 доступен как beta: python3 script.py и python3 -c "код". Нет pip и компиляторов; ssl/sqlite3 включены.

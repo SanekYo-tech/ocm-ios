@@ -101,3 +101,21 @@ Prebuilt XCFrameworks from
   *This product includes software developed by the OpenSSL Project for use in the OpenSSL Toolkit (http://www.openssl.org/).*
   *This product includes cryptographic software written by Eric Young (eay@cryptsoft.com).*
 - libssh2 1.11.0 — BSD 3-Clause.
+
+## curl
+
+Prebuilt `curl_ios.xcframework` from
+[holzschu/ios_system](https://github.com/holzschu/ios_system), release v3.0.6
+(SHA-256 `f9a74e005115aad3b51dd8daa2fb4727eb8425018805d7dd2973e598af65f968`):
+curl 8.1.2, linked against the libssh2 and OpenSSL above. curl licence (MIT-like):
+https://curl.se/docs/copyright.html — *Copyright (c) 1996 - 2023, Daniel Stenberg,
+<daniel@haxx.se>, and many contributors, see the THANKS file.*
+The maccatalyst slice and the dSYM files are not included.
+
+## network_ios (nc, dig, host, ifconfig, nslookup, ping, telnet, whois)
+
+Prebuilt `network_ios.xcframework` from
+[holzschu/network_ios](https://github.com/holzschu/network_ios), release v0.3
+(SHA-256 `9fe5f119b2d5568d2255e2540f36e76525bfbeaeda58f32f02592ca8d74f4178`):
+Apple's BSD network commands — BSD 3-Clause, Copyright (c) Apple Inc. and contributors.
+The dSYM files are not included.

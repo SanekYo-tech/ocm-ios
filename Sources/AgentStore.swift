@@ -54,7 +54,7 @@ enum AgentPaths {
             - Git есть (libgit2): init/status/add/commit/log/diff/branch/checkout.
             - Python 3.13 beta: python3 script.py и python3 -c "код"; без pip, с ssl/sqlite3.
             - Не запускай node/npm и компиляторы — их нет на iOS.
-            - Для команд используй встроенный Unix-shell (ls, cat, grep, sed, awk, find, diff, tar).
+            - Для команд используй встроенный Unix-shell (ls, cat, grep, sed, awk, find, diff, tar) и сеть: curl, nc, dig, host, ping.
             - Отвечай на языке пользователя.
             """
             try? rules.write(to: agents, atomically: true, encoding: .utf8)

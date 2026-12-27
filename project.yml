@@ -67,6 +67,14 @@ targets:
       - framework: Vendor/tar.xcframework
         embed: true
         link: false
+      # curl and the BSD network tools (nc, dig, host, ping, ...): command frameworks
+      # of the same ios_system release, loaded by it at run time.
+      - framework: Vendor/curl_ios.xcframework
+        embed: true
+        link: false
+      - framework: Vendor/network_ios.xcframework
+        embed: true
+        link: false
       - framework: Vendor/lg2.xcframework
         embed: true
         link: true
