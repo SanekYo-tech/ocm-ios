@@ -242,11 +242,10 @@ final class WasiUtilitiesTests: XCTestCase {
     /// What the shell hands to every command: `LC_ALL=C` (Darwin knows no `C.UTF-8`) and
     /// `COPYFILE_DISABLE=1` (no AppleDouble entries from Apple's tar).
     func testShellEnvironmentCarriesTheLocaleAndCopyfileSettings() async throws {
-        let table = try await withinSync(60, "shell environment") { () -> [NSString: NSString] in
+        let environment = try await withinSync(60, "shell environment") { () -> [String: String] in
             prepareShell()
             return OCMShellEnvironment()
         }
-        let environment = table as [String: String]
         XCTAssertEqual(environment["LC_ALL"], "C")
         XCTAssertEqual(environment["COPYFILE_DISABLE"], "1")
         XCTAssertEqual(environment["LANG"], "C.UTF-8")
