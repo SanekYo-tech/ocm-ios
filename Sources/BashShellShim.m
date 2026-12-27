@@ -285,10 +285,10 @@ static void *OCMBashJoinMain(void *argument) {
     _Atomic(int) _stopSignal;
     _Atomic(int) _joined;
     pthread_t _owner;
-    // The command's thread when ios_system registered it as the session's "last thread":
-    // ios_system leaves that one joinable ("will be joined later") instead of detaching it.
-    // Joining it after the command ended gives its stack back; a thread that was abandoned
-    // is detached instead.
+    // Whether ios_system left the command's thread joinable: it keeps the first thread of a
+    // session ("the last thread") to be joined later and detaches the others. Joining it
+    // after the command ended gives its stack back; a thread that was abandoned is detached.
+    BOOL _joinable;
     pthread_t _thread;
 }
 
@@ -297,7 +297,8 @@ static void *OCMBashJoinMain(void *argument) {
                       input:(FILE *)input
                      output:(FILE *)output
                       error:(FILE *)error
-                     thread:(pthread_t)thread {
+                     thread:(pthread_t)thread
+                   joinable:(BOOL)joinable {
     if ((self = [super init])) {
         _processID = pid;
         _session = session;
@@ -307,6 +308,7 @@ static void *OCMBashJoinMain(void *argument) {
         _lock = [[NSLock alloc] init];
         _owner = pthread_self();
         _thread = thread;
+        _joinable = joinable;
         atomic_store(&_stopSignal, 0);
         atomic_store(&_joined, 0);
     }
@@ -396,6 +398,10 @@ static void *OCMBashJoinMain(void *argument) {
     for (;;) {
         thread = ios_getThreadId(_processID);
         if ((intptr_t)thread == 0) break;
+        // A short command ends before ios_system returns, and its cleanup clears the
+        // session's "last thread" before the spawner could read it: the thread is taken
+        // from the pid while the command still runs.
+        if (_joinable && _thread == 0 && (intptr_t)thread > 0) _thread = thread;
         if ((intptr_t)thread == -1 && _thread != 0 && -[startedAt timeIntervalSinceNow] > kOCMBashStartGrace) {
             // The command thread never registered in this pid: the cleanup of a command that
             // ended while the fork was in progress moved the "current pid" under it, and the
@@ -561,11 +567,13 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
     thread_stderr = error;
     // ios_system starts a non-main command on a thread and keeps it joinable when the
     // session had no thread yet (it is "the last thread", cleared by the command's cleanup).
-    // Reading it right here, on the thread that has this session selected, names our thread.
+    // Reading it right here, on the thread that has this session selected, names our thread;
+    // a session that already had one gets a detached thread, which must not be joined.
     pthread_t previousLast = ios_getLastThreadId();
     int result = ios_system(commandLine.UTF8String ?: "");
     pthread_t last = ios_getLastThreadId();
-    pthread_t thread = (last != previousLast && (intptr_t)last > 0) ? last : 0;
+    BOOL joinable = (intptr_t)previousLast == 0;
+    pthread_t thread = (joinable && last != previousLast && (intptr_t)last > 0) ? last : 0;
     // Only this thread's thread-local pointers are cleared; the session keeps its streams.
     thread_stdin = NULL;
     thread_stdout = NULL;
@@ -588,5 +596,6 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
                                                 input:input
                                                output:output
                                                 error:error
-                                               thread:thread];
+                                               thread:thread
+                                             joinable:joinable];
 }

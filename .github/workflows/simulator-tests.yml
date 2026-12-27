@@ -173,19 +173,30 @@ jobs:
             "${args[@]}" 2>&1 | tee "$LOG" &
           fi
           runner=$!
-          # Thread samples of the host app while the suite runs, every 5 s and at most 12: the
-          # suite normally ends within two minutes, and a hang shows where its threads are stuck.
+          # Thread samples of the host app while the suite runs: every 5 s for the first
+          # minute, then every minute -- the suite normally ends within a few minutes, and a
+          # hang shows where its threads are stuck.
           # One second, every 20 ms: sampling at the millisecond slowed the app down so much
           # that a stop which takes a second looked like a hang. Only while the app is alive.
           mkdir -p "$RUNNER_TEMP/samples"
           samples=0
           next=0
           started=$SECONDS
+          # A hung test host must not eat the job's whole timeout, or nothing is collected:
+          # xcodebuild and the app are killed once the suite has had this long.
           while kill -0 "$runner" 2>/dev/null; do
             sleep 2
             elapsed=$((SECONDS - started))
-            if [ "$samples" -lt 12 ] && [ "$elapsed" -ge "$next" ]; then
-              next=$((elapsed + 5))
+            if [ "$elapsed" -ge 1500 ]; then
+              echo "::warning::tests still running after ${elapsed}s: stopping xcodebuild and the app"
+              pkill -9 -x xcodebuild 2>/dev/null || true
+              pkill -9 -x "$SCHEME" 2>/dev/null || true
+              sleep 5
+              pkill -9 -x xcodebuild 2>/dev/null || true
+              break
+            fi
+            if [ "$elapsed" -ge "$next" ]; then
+              if [ "$samples" -lt 12 ]; then next=$((elapsed + 5)); else next=$((elapsed + 60)); fi
               # The shell runs with -e and pipefail: an empty `pgrep` result must not end the step.
               pid="$(pgrep -x "$SCHEME" | head -n1 || true)"
               if [ -n "$pid" ]; then
@@ -211,12 +222,30 @@ jobs:
             echo "no simulator was picked" > "$OUT"
             exit 0
           fi
+          # Runs a command with a time limit: a simulator that wedged (a host app that did not
+          # exit, a log store that does not answer) must not eat the job's remaining timeout,
+          # or the artifacts of the failure are never collected.
+          bounded() {
+            local seconds="$1"; shift
+            "$@" &
+            local pid=$!
+            ( sleep "$seconds"; kill -9 "$pid" 2>/dev/null ) &
+            local watchdog=$!
+            wait "$pid" 2>/dev/null
+            local status=$?
+            kill "$watchdog" 2>/dev/null || true
+            wait "$watchdog" 2>/dev/null || true
+            return $status
+          }
+          # A host app still alive after the tests (a thread that would not end) keeps the
+          # device from shutting down.
+          pkill -9 -x "$SCHEME" 2>/dev/null || true
           # xcodebuild shuts the device down after the tests; the unified log is read through it.
-          xcrun simctl bootstatus "$UDID" -b >/dev/null 2>&1 || true
+          bounded 120 xcrun simctl bootstatus "$UDID" -b >/dev/null 2>&1 || true
           # Everything the host app logged: os_log, NSLog and the diagnostics of the shims.
-          xcrun simctl spawn "$UDID" log show --last 60m --info --debug \
+          bounded 300 xcrun simctl spawn "$UDID" log show --last 60m --info --debug \
             --predicate "process == \"$SCHEME\"" --style compact > "$OUT" 2>&1 || true
-          xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
+          bounded 60 xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
           wc -l "$OUT"
 
       - name: Job summary
