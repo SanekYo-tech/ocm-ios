@@ -1,0 +1,3 @@
+#!/bin/bash
+echo "Can't run the iphoneos binary"
+exit 1

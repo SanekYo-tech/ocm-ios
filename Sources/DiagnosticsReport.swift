@@ -293,23 +293,40 @@ final class DiagnosticsModel: ObservableObject {
         let frameworks = Bundle.main.privateFrameworksPath ?? ""
         let present = Set((try? manager.contentsOfDirectory(atPath: frameworks)) ?? [])
         let missing = expected.filter { !present.contains("\($0).framework") }
-        // The CI build moves the extension modules into the framework; an Xcode build leaves them in Resources.
-        let inFramework = soCount(in: frameworks + "/Python.framework/lib-dynload")
+        // Static CPython compiles stdlib extensions into Python.framework.
+        // No lib-dynload or loose .so files may appear under Resources/python.
         let resources = Bundle.main.resourcePath ?? ""
-        let inResources = soCount(in: resources + "/python/lib/python3.13/lib-dynload")
-        let modules = inFramework + inResources
+        let pythonRoot = resources + "/python"
+        let hasDynload = manager.fileExists(atPath: pythonRoot + "/lib/python3.13/lib-dynload")
+        let looseSo = soCountRecursive(in: pythonRoot)
+        let pyExtFrameworks = (try? manager.contentsOfDirectory(atPath: frameworks))?
+            .filter { $0.hasPrefix("PyExt_") && $0.hasSuffix(".framework") }.count ?? 0
+        var manifestCount = 0
+        let manifestPath = pythonRoot + "/PyExtManifest.json"
+        if let data = manager.contents(atPath: manifestPath),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let modules = json["modules"] as? [String: Any] {
+            manifestCount = modules.count
+        }
         let commands = OCMShellAvailableCommands().count
-        let ok = missing.isEmpty && modules > 0 && commands > 0
+        let ok = missing.isEmpty && !hasDynload && looseSo == 0 && pyExtFrameworks == manifestCount && commands > 0
         var detail = "фреймворки \(expected.count - missing.count)/\(expected.count)"
         if !missing.isEmpty { detail += ", нет: " + missing.joined(separator: ", ") }
-        detail += " · модулей .so: \(modules) (в Python.framework \(inFramework), в ресурсах \(inResources))"
+        detail += " · static Python (lib-dynload: \(hasDynload ? "есть" : "нет"), .so: \(looseSo))"
+        if manifestCount > 0 || pyExtFrameworks > 0 {
+            detail += " · PyExt: \(pyExtFrameworks)/\(manifestCount)"
+        }
         detail += " · команд ios_system: \(commands)"
         return (ok, detail)
     }
 
-    nonisolated private static func soCount(in directory: String) -> Int {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
-        return names.filter { $0.hasSuffix(".so") }.count
+    nonisolated private static func soCountRecursive(in directory: String) -> Int {
+        guard let enumerator = FileManager.default.enumerator(atPath: directory) else { return 0 }
+        var count = 0
+        for case let path as String in enumerator {
+            if path.hasSuffix(".so") { count += 1 }
+        }
+        return count
     }
 
     /// `OCMPythonAvailable()` blocks until the interpreter thread has started, which can take a
@@ -411,14 +428,15 @@ final class DiagnosticsModel: ObservableObject {
     nonisolated private static func pythonImports() async throws -> (ok: Bool, detail: String) {
         // The import time is measured by the script itself: -X importtime only takes effect at
         // interpreter start, which happened long before this check.
-        let script = "import time; t = time.perf_counter(); import ssl, sqlite3, zlib, hashlib, ctypes, decimal, lzma, bz2; print('ok', int((time.perf_counter() - t) * 1000))"
+        let script = "import sys, time; t = time.perf_counter(); import ssl, sqlite3, zlib, hashlib, ctypes, decimal, lzma, bz2; print('ok', int((time.perf_counter() - t) * 1000), len(sys.builtin_module_names))"
         let result = await stopping {
             await ShellRunner.shared.run("python3 -c \"\(script)\"", cwd: AgentPaths.workspace.path, timeout: 25)
         }
         if result.code == 0, trimmed(result.output).hasPrefix("ok") {
             let parts = trimmed(result.output).split(separator: " ")
             let ms = parts.count > 1 ? parts[1] : "?"
-            return (true, "все импортировались, ssl первым за \(ms) мс")
+            let builtins = parts.count > 2 ? parts[2] : "?"
+            return (true, "все импортировались, ssl первым за \(ms) мс · встроенных модулей: \(builtins)")
         }
         let pattern = "No module named '"
         if let range = result.output.range(of: pattern) {

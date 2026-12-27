@@ -1,0 +1,40 @@
+From: tools/wasi
+Subject: src/xz/file_io.c: no pipe() on WASI
+
+xz sets up a self-pipe in io_init() (the "self-pipe trick" it uses together
+with its signal handlers). WASI has no pipe(), so every invocation of the
+xz program died at start-up with "Error creating a pipe: Not supported".
+On WASI the descriptor pair stays -1: poll() ignores negative descriptors,
+and no signal handler can interrupt the main flow there anyway (the
+handlers in signals.c only run synchronously through raise()).
+--- a/src/xz/file_io.c
++++ b/src/xz/file_io.c
+@@ -141,11 +141,20 @@
+ 	// we are root.
+ 	warn_fchown = geteuid() == 0;
+ 
++#ifdef __wasi__
++	// WASI has no pipe(): the self-pipe trick is not needed there anyway,
++	// because no signal handler can interrupt the main flow (the signal
++	// handlers of signals.c only run synchronously through raise()).
++	user_abort_pipe[0] = -1;
++	user_abort_pipe[1] = -1;
++#else
+ 	// Create a pipe for the self-pipe trick.
+ 	if (pipe(user_abort_pipe))
+ 		message_fatal(_("Error creating a pipe: %s"),
+ 				strerror(errno));
++#endif
+ 
++#ifndef __wasi__
+ 	// Make both ends of the pipe non-blocking.
+ 	for (unsigned i = 0; i < 2; ++i) {
+ 		int flags = fcntl(user_abort_pipe[i], F_GETFL);
+@@ -155,6 +164,7 @@
+ 					strerror(errno));
+ 	}
+ #endif
++#endif
+ 
+ #ifdef __DJGPP__
+ 	// Avoid doing useless things when statting files.

@@ -1,0 +1,27 @@
+From: tools/wasi
+Subject: libbb/appletlib.c: accept "<applet>.wasm3" as an applet name
+
+ios_system (iOS) can neither fork nor exec. When a command name is not a
+native command it looks for `name`, `name.wasm3` and `name.wasm` on its PATH
+and runs the file with its embedded wasm3 interpreter, passing the module path
+as argv[0]. BusyBox selects the applet from the basename of argv[0], so a copy
+or symlink named `ls.wasm3` would be looked up as "ls.wasm3" and fail with
+"applet not found". Strip the suffix (the same trick as `.exe` on other
+targets). `busybox.wasm3` itself keeps working: "busybox" runs busybox_main,
+which lists the applets and runs `busybox <applet> ...`.
+
+--- a/libbb/appletlib.c
++++ b/libbb/appletlib.c
+@@ -1120,6 +1120,12 @@
+ 	if (applet_name[0] == '-')
+ 		applet_name++;
+ 	applet_name = bb_basename(applet_name);
++	/* ios_system runs applets from files named "<applet>.wasm3" */
++	{
++		const char *suffix = is_suffixed_with(applet_name, ".wasm3");
++		if (suffix)
++			applet_name = xstrndup(applet_name, suffix - applet_name);
++	}
+ 
+ 	/* If we are a result of execv("/proc/self/exe"), fix ugly comm of "exe" */
+ 	if (ENABLE_FEATURE_SH_STANDALONE

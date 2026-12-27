@@ -899,23 +899,37 @@ static NSString *initializePython(void) {
     }
     pErrClear();
 
-    NSString *dynload = [[NSBundle.mainBundle.privateFrameworksPath
-        stringByAppendingPathComponent:@"Python.framework/lib-dynload"] copy];
+    // Static CPython compiles stdlib extension modules into Python.framework.
     // The user site is on the path from the start, so a package pip installs is
     // importable in this interpreter at once, without a restart.
     NSString *bootstrap = [NSString stringWithFormat:
-        @"import site, sys\nfor _p in [%@, %@, %@]:\n    if _p not in sys.path:\n        sys.path.insert(0, _p)\n"
+        @"import site, sys\nfor _p in [%@, %@]:\n    if _p not in sys.path:\n        sys.path.insert(0, _p)\n"
         "_us = site.getusersitepackages()\nif _us not in sys.path:\n    sys.path.append(_us)\nsys.argv = ['python3']\n",
-        pyLiteral(dynload), pyLiteral(lib), pyLiteral([lib stringByAppendingPathComponent:@"site-packages"])];
+        pyLiteral(lib), pyLiteral([lib stringByAppendingPathComponent:@"site-packages"])];
     if (pRunString(bootstrap.UTF8String) != 0) {
         pErrClear();
         gLoadError = @"python3: не удалось подготовить sys.path";
-        OCMLog(@"python", [NSString stringWithFormat:@"interpreter not started: %@ (dynload %@, lib %@)", gLoadError, dynload, lib]);
+        OCMLog(@"python", [NSString stringWithFormat:@"interpreter not started: %@ (lib %@)", gLoadError, lib]);
         return gLoadError;
     }
     pErrClear();
+    long builtinCount = 0;
+    void *sysModule = pImportModule("sys");
+    if (sysModule) {
+        void *builtinNames = pGetAttrString(sysModule, "builtin_module_names");
+        if (builtinNames) {
+            void *lenVal = pCallMethod(builtinNames, "__len__", NULL);
+            if (lenVal) {
+                builtinCount = pLongAsLong(lenVal);
+                pDecRef(lenVal);
+            }
+            pDecRef(builtinNames);
+        }
+        pDecRef(sysModule);
+    }
+    pErrClear();
     gReady = YES;
-    OCMLog(@"python", @"bootstrap done, interpreter ready");
+    OCMLog(@"python", [NSString stringWithFormat:@"bootstrap done, interpreter ready (builtin_module_names=%ld)", builtinCount]);
     return nil;
 }
 

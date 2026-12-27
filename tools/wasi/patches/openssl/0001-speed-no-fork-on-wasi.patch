@@ -1,0 +1,19 @@
+From: tools/wasi
+Subject: apps/speed.c: WASI has no fork()/waitpid()
+
+`openssl speed -multi N` runs the benchmarks in forked children. WASI has
+no processes at all (no <sys/wait.h>, no fork), so build speed.c the same way
+as for Windows/VMS: HAVE_FORK 0, which makes -multi report "not supported".
+Nothing else in the app changes.
+
+--- a/apps/speed.c
++++ b/apps/speed.c
+@@ -78,7 +78,7 @@
+ #include <openssl/modes.h>
+ 
+ #ifndef HAVE_FORK
+-#if defined(OPENSSL_SYS_VMS) || defined(OPENSSL_SYS_WINDOWS) || defined(OPENSSL_SYS_VXWORKS)
++#if defined(OPENSSL_SYS_VMS) || defined(OPENSSL_SYS_WINDOWS) || defined(OPENSSL_SYS_VXWORKS) || defined(__wasi__)
+ #define HAVE_FORK 0
+ #else
+ #define HAVE_FORK 1

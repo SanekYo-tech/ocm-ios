@@ -72,127 +72,6 @@ struct OpenCodeMark: View {
     }
 }
 
-struct MarkdownChunk: Identifiable, Equatable {
-    /// Position in the text, so a growing answer keeps the identity of finished chunks.
-    let index: Int
-    let code: Bool
-    let lang: String
-    let text: String
-    /// The chunk at the end of the text; it may still grow while streaming.
-    var isLast = false
-
-    var id: String { "\(index)-\(code ? "code" : "text")" }
-}
-
-func markdownChunks(_ input: String) -> [MarkdownChunk] {
-    var chunks: [MarkdownChunk] = []
-    func append(_ code: Bool, _ lang: String, _ text: String) {
-        chunks.append(MarkdownChunk(index: chunks.count, code: code, lang: lang, text: text))
-    }
-    var rest = input
-    while let start = rest.range(of: "```") {
-        let before = String(rest[..<start.lowerBound])
-        if !before.isEmpty { append(false, "", before) }
-        rest = String(rest[start.upperBound...])
-        guard let end = rest.range(of: "```") else {
-            append(true, "", rest)
-            rest = ""
-            break
-        }
-        let block = String(rest[..<end.lowerBound])
-        rest = String(rest[end.upperBound...])
-        var lang = ""
-        var code = block
-        if let newline = block.firstIndex(of: "\n") {
-            lang = String(block[..<newline]).trimmingCharacters(in: .whitespaces)
-            code = String(block[block.index(after: newline)...])
-        }
-        append(true, lang, code)
-    }
-    if !rest.isEmpty { append(false, "", rest) }
-    if !chunks.isEmpty { chunks[chunks.count - 1].isLast = true }
-    return chunks
-}
-
-/// Parsed markdown for chunks that no longer change. Parsing is the expensive part
-/// of rendering a long answer, so every finished chunk is parsed exactly once.
-final class MarkdownCache {
-    static let shared = MarkdownCache()
-    private let lock = NSLock()
-    private var storage: [String: AttributedString] = [:]
-    private var order: [String] = []
-    private let limit = 200
-
-    func attributed(_ text: String) -> AttributedString {
-        lock.lock()
-        defer { lock.unlock() }
-        if let cached = storage[text] { return cached }
-        let parsed = (try? AttributedString(
-            markdown: text,
-            options: .init(interpretedSyntax: .full)
-        )) ?? AttributedString(text)
-        if order.count >= limit, let oldest = order.first {
-            order.removeFirst()
-            storage[oldest] = nil
-        }
-        order.append(text)
-        storage[text] = parsed
-        return parsed
-    }
-}
-
-struct MarkdownText: View {
-    let text: String
-    /// The part is still receiving deltas: the growing tail is shown as plain text
-    /// and only finished paragraphs are parsed.
-    var streaming = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(markdownChunks(text)) { chunk in
-                if chunk.code {
-                    CodeBlockView(code: chunk.text, language: chunk.lang)
-                } else {
-                    MarkdownChunkView(text: chunk.text, open: streaming && chunk.isLast)
-                        .equatable()
-                }
-            }
-        }
-    }
-}
-
-struct MarkdownChunkView: View, Equatable {
-    let text: String
-    /// Still growing: everything after the last finished paragraph stays plain text.
-    let open: Bool
-
-    var body: some View {
-        let parts = open ? Self.splitOpen(text) : (head: text, tail: "")
-        VStack(alignment: .leading, spacing: 0) {
-            if !parts.head.isEmpty {
-                Text(MarkdownCache.shared.attributed(parts.head))
-                    .font(.subheadline)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if !parts.tail.isEmpty {
-                Text(parts.tail)
-                    .font(.subheadline)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    /// The finished part ends at the last blank line; what follows is still being written.
-    private static func splitOpen(_ text: String) -> (head: String, tail: String) {
-        guard let range = text.range(of: "\n\n", options: .backwards) else { return ("", text) }
-        return (String(text[..<range.upperBound]), String(text[range.upperBound...]))
-    }
-}
-
 struct CodeBlockView: View {
     let code: String
     let language: String
@@ -632,7 +511,7 @@ struct MessageView: View, Equatable {
                 ForEach(message.parts) { part in
                     switch part.kind {
                     case .text:
-                        MarkdownText(text: part.text, streaming: part.isStreaming)
+                        MarkdownView(text: part.text, streaming: part.isStreaming)
                     case .reasoning:
                         DisclosureGroup {
                             Text(part.text)

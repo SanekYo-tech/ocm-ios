@@ -1,0 +1,3 @@
+#!/bin/bash
+echo "Can't run the iphonesimulator binary"
+exit 1

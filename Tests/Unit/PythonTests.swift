@@ -2,8 +2,8 @@ import Foundation
 import XCTest
 @testable import OpenCodeMobile
 
-/// The embedded CPython on its interpreter thread. Pure Python only: the binary
-/// extension modules ship as device arm64 slices, so they cannot load here.
+/// The embedded all-static CPython on its interpreter thread. Binary stdlib
+/// modules are compiled directly into Python.framework.
 final class PythonTests: XCTestCase {
     private var sandbox: TestSandbox!
 
@@ -102,44 +102,31 @@ final class PythonTests: XCTestCase {
         }
     }
 
-    /// `ssl` is a binary module that only exists as a device slice: the import must
-    /// fail as an ImportError does, and the interpreter must survive it.
-    func testMissingBinaryModuleFailsCleanly() async throws {
+    /// All-static CPython compiles the standard library's binary modules into
+    /// Python.framework, so they import directly on both device and simulator.
+    func testBinaryModulesLoad() async throws {
         try await PythonRuntime.warmUp(in: sandbox.url)
-        let out = try await runPython("python3 -c \"import ssl\"", cwd: sandbox.url)
-        if out.code == ShellExitCode.ok {
-            // The simulator slice ships the binary modules after all: the import is the
-            // success to assert, and there is nothing else to check.
-            return
-        }
-        XCTAssertTrue(out.text.contains("ssl"), out.text)
-        XCTAssertTrue(out.text.contains("ModuleNotFoundError") || out.text.contains("ImportError"),
-                      "an unimportable module must raise ImportError, not crash: \(out.text)")
-
-        let alive = try await runPython("python3 -c \"print('alive')\"", cwd: sandbox.url)
-        XCTAssertEqual(alive.code, ShellExitCode.ok, alive.text)
-        XCTAssertEqual(alive.text, "alive\n")
+        let probe = try await runPython(
+            "python3 -c \"import sys, ssl, sqlite3, zlib, hashlib, ctypes, decimal, lzma, bz2; assert '_ssl' in sys.builtin_module_names; print(len(sys.builtin_module_names))\"",
+            cwd: sandbox.url
+        )
+        XCTAssertEqual(probe.code, ShellExitCode.ok, probe.text)
+        let count = Int(probe.text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        XCTAssertGreaterThan(count, 60, "expected static builtin_module_names, got \(probe.text)")
     }
 
-    /// pip ships inside the bundle. It needs no network to say what it is, but it imports
-    /// the select module, and the binary modules do not load in every test host.
+    /// pip ships inside the bundle. It needs no network to say what it is.
     func testPipReportsItsVersion() async throws {
         try await PythonRuntime.warmUp(in: sandbox.url)
-        let probe = try await runPython("python3 -c \"import select\"", cwd: sandbox.url)
-        try XCTSkipIf(probe.code != ShellExitCode.ok, "the binary modules do not load here, and pip needs select: \(probe.text)")
         let out = try await runPython("python3 -m pip --version", cwd: sandbox.url)
         XCTAssertEqual(out.code, ShellExitCode.ok, out.text)
         XCTAssertTrue(out.text.contains("pip 26."), out.text)
     }
 
-    /// A pure-Python package installs into the user site and is importable at once. pip
-    /// needs the ssl module for the network; where the binary modules do not load (the
-    /// simulator test host), there is nothing to test here.
+    /// A pure-Python package installs into the user site and is importable at once.
     func testPipInstallsAPurePythonPackage() async throws {
         try NetworkGate.require()
         try await PythonRuntime.warmUp(in: sandbox.url)
-        let tls = try await runPython("python3 -c \"import ssl\"", cwd: sandbox.url)
-        try XCTSkipIf(tls.code != ShellExitCode.ok, "the ssl module does not load here: \(tls.text)")
         let install = try await runPython("python3 -m pip install --quiet six", cwd: sandbox.url, bound: 180)
         XCTAssertEqual(install.code, ShellExitCode.ok, install.text)
         let used = try await runPython("python3 -c \"import six; print(six.__version__)\"", cwd: sandbox.url)

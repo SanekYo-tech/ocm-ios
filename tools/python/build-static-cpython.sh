@@ -385,6 +385,7 @@ simulator_smoke() {  # arch triple
   (
     echo "simulator: $picked"
     xcrun --sdk iphonesimulator clang -target "$triple" -fobjc-arc -O1 \
+      -I"$slice/Python.framework/Headers" \
       -F "$slice" -framework Python -framework Foundation -Wl,-rpath,"$slice" \
       -o "$tool" "$HERE/sim-smoke.m" || { echo "compile failed"; exit 2; }
     codesign --force --sign - --timestamp=none "$tool"

@@ -1,0 +1,24 @@
+From: tools/wasi
+Subject: lib/opendirat.h: keep gnulib's opendirat() under another name on WASI
+
+wasi-libc's <dirent.h> declares a public, two-argument
+    DIR *opendirat(int fd, const char *dir);
+(open a directory relative to a descriptor). gnulib declares and defines a
+different, four-argument opendirat(int parent_fd, const char *dir, int flags,
+int *fd) = openat() + fdopendir(), used here through backupfile.c. In one
+translation unit the two declarations clash ("conflicting types for
+'opendirat'"), and at link time both would define the symbol. Rename gnulib's;
+every user (opendirat.c, backupfile.c) includes this header first, so the
+rename is complete.
+
+--- a/lib/opendirat.h
++++ b/lib/opendirat.h
+@@ -27,5 +27,8 @@
+ 
+ 
++/* WASI: wasi-libc declares a different, two-argument opendirat(); keep
++   gnulib's four-argument one under another name (tools/wasi). */
++#define opendirat gnu_opendirat
+ DIR *opendirat (int, char const *, int, int *)
+   _GL_ATTRIBUTE_MALLOC _GL_ATTRIBUTE_DEALLOC (closedir, 1);
+ 

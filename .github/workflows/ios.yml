@@ -127,25 +127,25 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           PAYLOAD_APP="$RUNNER_TEMP/ipa/Payload/$APP_NAME.app"
           ditto "$APP" "$PAYLOAD_APP"
-          # CPython extension modules must live inside the signed Python
-          # framework. Sideloaders deep-sign frameworks; .so files left in
-          # Resources were not re-signed and failed code-signature validation.
-          LIBDYN="$PAYLOAD_APP/python/lib/python3.13/lib-dynload"
-          DYN="$PAYLOAD_APP/Frameworks/Python.framework/lib-dynload"
-          if [ ! -d "$LIBDYN" ]; then
-            echo "Python extension modules not found at $LIBDYN" >&2
+          # Static CPython compiles every stdlib extension module into Python.framework.
+          # Fail loudly if any stray lib-dynload or .so file reappears under Resources/python.
+          if [ -d "$PAYLOAD_APP/python/lib/python3.13/lib-dynload" ]; then
+            echo "Unexpected lib-dynload directory in static Python build" >&2
             exit 1
           fi
-          mkdir -p "$DYN"
-          cp -R "$LIBDYN/." "$DYN/"
-          rm -rf "$LIBDYN"
+          if find "$PAYLOAD_APP/python" -name '*.so' | grep -q .; then
+            echo "Unexpected .so files under Resources/python:" >&2
+            find "$PAYLOAD_APP/python" -name '*.so' >&2
+            exit 1
+          fi
+          # Copy any native wheelhouse extension frameworks before the signing loop below.
+          if [ -d "Vendor/wheelhouse-ios/Frameworks" ]; then
+            cp -R Vendor/wheelhouse-ios/Frameworks/*.framework "$PAYLOAD_APP/Frameworks/" 2>/dev/null || true
+          fi
 
           size() { du -sk "$PAYLOAD_APP/python" "$PAYLOAD_APP/Frameworks" "$PAYLOAD_APP/$APP_NAME" | tr '\n' ' '; echo; }
           BEFORE="$(size)"
           # --- Slimming: only size changes here, never behaviour. It runs before the signing below. ---
-          # CPython's own test modules are never imported by real code.
-          find "$DYN" \( -name '_test*.so' -o -name '_ctypes_test*.so' -o -name '_xxtestfuzz*.so' \
-            -o -name 'xxlimited*.so' -o -name 'xxsubtype*.so' \) -delete
           # Stdlib parts that nothing else imports: turtle needs tkinter, curses its C module.
           STDLIB="$PAYLOAD_APP/python/lib/python3.13"
           rm -rf "$STDLIB/pydoc_data" "$STDLIB/venv" "$STDLIB/curses" "$STDLIB/wsgiref" "$STDLIB/turtle.py"
@@ -171,9 +171,6 @@ jobs:
               fi
             fi
           done < <(find "$PAYLOAD_APP/Frameworks" -maxdepth 1 -name '*.framework' -print0)
-          while IFS= read -r -d '' so; do
-            xcrun strip -S -x "$so"
-          done < <(find "$DYN" -name '*.so' -print0)
           echo "Size in KB before: $BEFORE"
           echo "Size in KB after:  $(size)"
           {
@@ -182,14 +179,8 @@ jobs:
             echo "- after: $(size)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          # Every nested Mach-O file needs at least an ad-hoc signature before
-          # sideloaders re-sign the app; lib-dynload is not a location
-          # `codesign --deep` visits, so each module is signed explicitly.
-          # A failure here must fail the build: otherwise ssl, sqlite3, zlib...
-          # die on device with "code signature invalid".
-          while IFS= read -r -d '' so; do
-            codesign --force --sign - --timestamp=none "$so"
-          done < <(find "$DYN" -name '*.so' -print0)
+          # Every nested framework needs at least an ad-hoc signature before
+          # sideloaders re-sign the app.
           while IFS= read -r -d '' fw; do
             codesign --force --deep --sign - --timestamp=none "$fw"
           done < <(find "$PAYLOAD_APP/Frameworks" -maxdepth 1 -name '*.framework' -print0)
@@ -197,6 +188,15 @@ jobs:
           for fw in "$PAYLOAD_APP/Frameworks/"*.framework; do
             codesign --verify --deep --strict "$fw"
           done
+          MANIFEST="$PAYLOAD_APP/python/PyExtManifest.json"
+          if [ -f "$MANIFEST" ]; then
+            EXPECTED="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("modules", {})))' "$MANIFEST")"
+            ACTUAL="$(find "$PAYLOAD_APP/Frameworks" -maxdepth 1 -name 'PyExt_*.framework' | wc -l | tr -d ' ')"
+            if [ "$EXPECTED" != "$ACTUAL" ]; then
+              echo "PyExt framework count mismatch: manifest=$EXPECTED frameworks=$ACTUAL" >&2
+              exit 1
+            fi
+          fi
           cd "$RUNNER_TEMP/ipa"
           ditto -c -k --norsrc --keepParent Payload "$IPA"
           echo "IPA: $IPA"
@@ -290,7 +290,7 @@ jobs:
 
             Требования: iOS 17+, arm64. Liquid Glass — на iOS 26; на iOS 17–18 используется material-fallback.
 
-            Ограничения iOS: нет Node/npm и компиляторов; pip ставит только чистые Python-пакеты (без нативных расширений); ssl/sqlite3 включены.
+            Ограничения iOS: нет Node/npm и компиляторов; бинарные модули стандартной библиотеки Python вкомпилированы в фреймворк, нативные пакеты из wheelhouse поставляются как фреймворки, pip на устройстве ставит чистый Python и встроенные prebuilt wheel-пакеты.
           files: ${{ runner.temp }}/release/OpenCode-iOS-*
           make_latest: true
           fail_on_unmatched_files: true

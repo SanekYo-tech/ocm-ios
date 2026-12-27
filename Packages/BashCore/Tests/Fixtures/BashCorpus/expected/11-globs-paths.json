@@ -1,0 +1,859 @@
+{
+  "bash": {
+    "path": "/bin/bash",
+    "version": "5.2.21(1)-release",
+    "banner": "GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)"
+  },
+  "category": "globs-paths",
+  "source_sha256": "4ce9ef5dc2d0f475b16683f5f9c8a8335520d2f7f1c482713a11f276dd3cabad",
+  "environment": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "C",
+    "LANG": "C",
+    "TZ": "UTC",
+    "TERM": "dumb",
+    "HOME": "<tmp>/home (the working directory is <tmp>/work; a fresh <tmp> per run)",
+    "stdin": "the case's `stdin` as a regular file; /dev/null when empty",
+    "argv0": "bashcorpus",
+    "bash_options": "--noprofile --norc   (then `-O <name>` for every entry of a case's `shopt` list)   -c"
+  },
+  "cases": [
+    {
+      "name": "glob_star_matches_files_and_dirs",
+      "script": "mkdir d; touch f g; printf '[%s]' *; echo; printf '[%s]' d/; echo; printf '[%s]' */; echo",
+      "stdin": "",
+      "files": {
+        "e": ""
+      },
+      "env": {},
+      "params": [],
+      "stdout": "[d][e][f][g]\n[d/]\n[d/]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "e": "",
+        "f": "",
+        "g": ""
+      }
+    },
+    {
+      "name": "glob_question_mark",
+      "script": "touch ab abc; printf '[%s]' ?; echo; printf '[%s]' ??; echo; printf '[%s]' ???; echo; printf '[%s]' a?; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[?]\n[ab]\n[abc]\n[ab]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "ab": "",
+        "abc": ""
+      }
+    },
+    {
+      "name": "glob_bracket_class",
+      "script": "touch a1 b2 c3; printf '[%s]' [ab]?; echo; printf '[%s]' [a-c][0-9]; echo; printf '[%s]' [x]?; echo; printf '[%s]' [ab]; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a1][b2]\n[a1][b2][c3]\n[[x]?]\n[[ab]]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a1": "",
+        "b2": "",
+        "c3": ""
+      }
+    },
+    {
+      "name": "glob_bracket_negation",
+      "script": "touch a1 b2 c3; printf '[%s]' [!a]?; echo; printf '[%s]' [^c]?; echo; printf '[%s]' [!a-c]?; echo; printf '[%s]' [!]; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[b2][c3]\n[a1][b2]\n[[!a-c]?]\n[[!]]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a1": "",
+        "b2": "",
+        "c3": ""
+      }
+    },
+    {
+      "name": "glob_character_classes",
+      "script": "touch ab 12 a1 .h; printf '[%s]' [[:alpha:]]*; echo; printf '[%s]' [[:digit:]]*; echo; printf '[%s]' [![:digit:]]*; echo; printf '[%s]' ?[[:digit:]]; echo; printf '[%s]' [[:upper:]]*; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a1][ab]\n[12]\n[a1][ab]\n[12][a1]\n[[[:upper:]]*]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        ".h": "",
+        "12": "",
+        "a1": "",
+        "ab": ""
+      }
+    },
+    {
+      "name": "glob_sort_order_c_locale",
+      "script": "touch b A a B a.txt a1 a10 a2 a.1; printf '[%s]' *; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[A][B][a][a.1][a.txt][a1][a10][a2][b]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "A": "",
+        "B": "",
+        "a": "",
+        "a.1": "",
+        "a.txt": "",
+        "a1": "",
+        "a10": "",
+        "a2": "",
+        "b": ""
+      }
+    },
+    {
+      "name": "glob_no_match_keeps_pattern",
+      "script": "printf '[%s]' *.none; echo; printf '[%s]' [x]; echo; printf '[%s]' f/; echo; printf '[%s]' *.*; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[*.none]\n[[x]]\n[f/]\n[*.*]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "glob_star_skips_dotfiles",
+      "script": "touch .hidden visible; printf '[%s]' *; echo; printf '[%s]' .*; echo; printf '[%s]' .h*; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[visible]\n[.hidden]\n[.hidden]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        ".hidden": "",
+        "visible": ""
+      }
+    },
+    {
+      "name": "glob_directory_components",
+      "script": "printf '[%s]' d/*; echo; printf '[%s]' */*; echo; printf '[%s]' */; echo; printf '[%s]' */*.txt; echo",
+      "stdin": "",
+      "files": {
+        "d/f.txt": "",
+        "d/g": "",
+        "e/h.txt": ""
+      },
+      "env": {},
+      "params": [],
+      "stdout": "[d/f.txt][d/g]\n[d/f.txt][d/g][e/h.txt]\n[d/][e/]\n[d/f.txt][e/h.txt]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "d/f.txt": "",
+        "d/g": "",
+        "e/h.txt": ""
+      }
+    },
+    {
+      "name": "glob_double_star_without_globstar",
+      "script": "printf '[%s]' **; echo; printf '[%s]' **/f; echo",
+      "stdin": "",
+      "files": {
+        "d/f": "",
+        "f": ""
+      },
+      "env": {},
+      "params": [],
+      "stdout": "[d][f]\n[d/f]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "",
+        "d/f": ""
+      }
+    },
+    {
+      "name": "glob_with_quoted_parts",
+      "script": "printf '[%s]' *.t\"xt\"; echo; printf '[%s]' \"a\"*; echo; printf '[%s]' \"*.txt\"; echo; printf '[%s]' a'.txt'; echo",
+      "stdin": "",
+      "files": {
+        "a.txt": "",
+        "b.txt": ""
+      },
+      "env": {},
+      "params": [],
+      "stdout": "[a.txt][b.txt]\n[a.txt]\n[*.txt]\n[a.txt]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a.txt": "",
+        "b.txt": ""
+      }
+    },
+    {
+      "name": "glob_in_array_assignment_not_scalar",
+      "script": "x=(*.txt); printf '[%s]' \"${x[@]}\"; echo; y=*.txt; echo \"[$y]\"; z=\"*.txt\"; echo \"[$z]\"",
+      "stdin": "",
+      "files": {
+        "a.txt": "",
+        "b.txt": ""
+      },
+      "env": {},
+      "params": [],
+      "stdout": "[a.txt][b.txt]\n[*.txt]\n[*.txt]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a.txt": "",
+        "b.txt": ""
+      }
+    },
+    {
+      "name": "glob_brackets_literal_edge_cases",
+      "script": "touch a b; printf '[%s]' [a-]; echo; printf '[%s]' [-a]; echo; printf '[%s]' []; echo; printf '[%s]' [ab]; echo; printf '[%s]' [c]; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\n[a]\n[[]]\n[a][b]\n[[c]]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a": "",
+        "b": ""
+      }
+    },
+    {
+      "name": "glob_matches_after_expansion",
+      "script": "p='*.txt'; printf '[%s]' $p; echo; printf '[%s]' \"$p\"; echo; for f in $p; do echo \"[$f]\"; done",
+      "stdin": "",
+      "files": {
+        "a.txt": "",
+        "b.txt": ""
+      },
+      "env": {},
+      "params": [],
+      "stdout": "[a.txt][b.txt]\n[*.txt]\n[a.txt]\n[b.txt]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a.txt": "",
+        "b.txt": ""
+      }
+    },
+    {
+      "name": "glob_over_for_loop_files",
+      "script": "for f in *.txt; do echo \"$f\"; done; for f in *; do printf '[%s]' \"$f\"; done; echo",
+      "stdin": "",
+      "files": {
+        "a.txt": "",
+        "b.txt": "",
+        "c.dat": ""
+      },
+      "env": {},
+      "params": [],
+      "stdout": "a.txt\nb.txt\n[a.txt][b.txt][c.dat]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a.txt": "",
+        "b.txt": "",
+        "c.dat": ""
+      }
+    },
+    {
+      "name": "globignore_excludes",
+      "script": "touch a.txt b.txt c.txt; GLOBIGNORE=a.txt; printf '[%s]' *; echo; GLOBIGNORE='*.txt'; printf '[%s]' *; echo; unset GLOBIGNORE; printf '[%s]' *; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[b.txt][c.txt]\n[*]\n[a.txt][b.txt][c.txt]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a.txt": "",
+        "b.txt": "",
+        "c.txt": ""
+      }
+    },
+    {
+      "name": "globignore_enables_dotfiles",
+      "script": "touch .hidden visible; GLOBIGNORE=x; printf '[%s]' *; echo; GLOBIGNORE=visible; printf '[%s]' *; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[.hidden][visible]\n[.hidden]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        ".hidden": "",
+        "visible": ""
+      }
+    },
+    {
+      "name": "globignore_multiple_patterns",
+      "script": "touch a b c d; GLOBIGNORE='a:c'; printf '[%s]' *; echo; GLOBIGNORE='a b'; printf '[%s]' *; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[b][d]\n[a][b][c][d]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a": "",
+        "b": "",
+        "c": "",
+        "d": ""
+      }
+    },
+    {
+      "name": "compgen_G_lists_matches",
+      "script": "compgen -G '*.txt'; echo ---; compgen -G '*.none'; echo $?; compgen -G '[ab]*'; echo $?",
+      "stdin": "",
+      "files": {
+        "a.txt": "",
+        "b.txt": ""
+      },
+      "env": {},
+      "params": [],
+      "stdout": "a.txt\nb.txt\n---\n1\na.txt\nb.txt\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a.txt": "",
+        "b.txt": ""
+      }
+    },
+    {
+      "name": "brace_sequence_numbers",
+      "script": "printf '[%s]' {1..5}; echo; printf '[%s]' {5..1}; echo; printf '[%s]' {1..10..3}; echo; printf '[%s]' {10..0..-3}; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[1][2][3][4][5]\n[5][4][3][2][1]\n[1][4][7][10]\n[10][7][4][1]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "brace_sequence_letters",
+      "script": "printf '[%s]' {a..e}; echo; printf '[%s]' {e..a}; echo; printf '[%s]' {a..z..5}; echo; printf '[%s]' {A..D}; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a][b][c][d][e]\n[e][d][c][b][a]\n[a][f][k][p][u][z]\n[A][B][C][D]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "brace_zero_padded_sequence",
+      "script": "printf '[%s]' {01..03}; echo; printf '[%s]' {001..2}; echo; printf '[%s]' {1..03}; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[01][02][03]\n[001][002]\n[01][02][03]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "brace_list_and_combinations",
+      "script": "printf '[%s]' {x,y}; echo; printf '[%s]' {x,y}{1,2}; echo; printf '[%s]' a{b,c}d; echo; printf '[%s]' {1..3}{a,b}; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[x][y]\n[x1][x2][y1][y2]\n[abd][acd]\n[1a][1b][2a][2b][3a][3b]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "brace_nested",
+      "script": "printf '[%s]' {{a,b},{c,d}}; echo; printf '[%s]' {a,b{1,2}}; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a][b][c][d]\n[a][b1][b2]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "brace_not_expanded_without_comma_or_range",
+      "script": "printf '[%s]' {x}; echo; printf '[%s]' {x-}; echo; printf '[%s]' {x.y}; echo; printf '[%s]' '{}'; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[{x}]\n[{x-}]\n[{x.y}]\n[{}]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "brace_empty_element_dropped",
+      "script": "printf '[%s]' {,x}; echo; printf '[%s]' a{,x}b; echo; set -- {,x}; echo \"$# [$1]\"; printf '[%s]' {,}; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[x]\n[ab][axb]\n1 [x]\n[]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "brace_quoted_parts_literal",
+      "script": "printf '[%s]' \"{a,b}\"; echo; printf '[%s]' {a,\"b c\"}; echo; printf '[%s]' 'a'{b,c}; echo; printf '[%s]' {\"a\",\"b\"}; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[{a,b}]\n[a][b c]\n[ab][ac]\n[a][b]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "brace_with_variables_not_expanded_first",
+      "script": "v=1; printf '[%s]' {a,b}$v; echo; printf '[%s]' {$v..3}; echo; printf '[%s]' x{1,$v}; echo; printf '[%s]' {a..c}$v; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a1][b1]\n[{1..3}]\n[x1][x1]\n[a1][b1][c1]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "brace_before_globbing",
+      "script": "printf '[%s]' {*.txt,*.dat}; echo; printf '[%s]' {a,b}*; echo",
+      "stdin": "",
+      "files": {
+        "a.txt": "",
+        "b.dat": "",
+        "c.txt": ""
+      },
+      "env": {},
+      "params": [],
+      "stdout": "[a.txt][c.txt][b.dat]\n[a.txt][b.dat]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a.txt": "",
+        "b.dat": "",
+        "c.txt": ""
+      }
+    },
+    {
+      "name": "brace_disabled_with_set_plus_B",
+      "script": "set +B; printf '[%s]' {1..3}; echo; echo \"$-\"; set -B; printf '[%s]' {1..3}; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[{1..3}]\nhc\n[1][2][3]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "brace_expansion_count",
+      "script": "printf '%s\\n' {1..3}{a..c} | wc -l; printf '%s\\n' {1..100} | wc -l; printf '%s\\n' {{a,b},{c,d}}e | tr '\\n' ' '; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "9\n100\nae be ce de \n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "tilde_in_assignment",
+      "script": "x=~; [[ $x == \"$HOME\" ]] && echo home; y=~/sub; [[ $y == \"$HOME/sub\" ]] && echo sub; z=~:~/a; [[ $z == \"$HOME:$HOME/a\" ]] && echo colon-list",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "home\nsub\ncolon-list\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "tilde_quoted_is_literal",
+      "script": "x=\"~\"; echo \"[$x]\"; y='~'/a; echo \"[$y]\"; z=\"~/a\"; [[ $z == \"$HOME/a\" ]] || echo literal-dq",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[~]\n[~/a]\nliteral-dq\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "tilde_not_expanded_mid_word",
+      "script": "x=a~b; echo \"[$x]\"; y=pre~/x; echo \"[$y]\"; echo [~]; echo \"[~]\" | wc -c; [[ ~ == \"$HOME\" ]] && echo bare-tilde-is-home",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a~b]\n[pre~/x]\n[~]\n4\nbare-tilde-is-home\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "tilde_export_and_env",
+      "script": "export t=~; env | grep '^t=' | sed \"s|$HOME|HOME|\"; u=~; export u; env | grep '^u=' | sed \"s|$HOME|HOME|\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "t=HOME\nu=HOME\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "tilde_in_path_like_assignment",
+      "script": "PATH=\"~:$PATH\"; command -v cat | sed 's|.*/||'; echo $?; PATH=\"~:$PATH\" tilde-cmd; echo $?; PATH=\":$PATH\"; command -v cat | sed 's|.*/||'",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "cat\n0\n127\ncat\n",
+      "stderr": "bashcorpus: line 1: tilde-cmd: command not found\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "path_lookup_temp_dir_in_path",
+      "script": "mkdir bin; cp /usr/bin/echo bin/myecho; chmod +x bin/myecho; PATH=\"$PWD/bin:$PATH\" myecho via-path; echo $?; PATH=\"$PWD/bin:$PATH\" command -v myecho | sed 's|.*/||'; PATH=\"$PWD/bin:$PATH\" type -P myecho | sed 's|.*/||'; rm bin/myecho; rmdir bin",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "via-path\n0\nmyecho\nmyecho\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "path_empty_component_is_current_dir",
+      "script": "cp /usr/bin/echo ./myecho; chmod +x myecho; PATH=\":$PATH\" myecho from-dot; echo $?; PATH=\"$PATH\" myecho; echo $?; ./myecho explicit; echo $?; rm myecho",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "from-dot\n0\n127\nexplicit\n0\n",
+      "stderr": "bashcorpus: line 1: myecho: command not found\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "path_empty_command_not_found_wording",
+      "script": "PATH= cat /dev/null; echo $?; PATH=/nonexistent cat /dev/null; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "127\n127\n",
+      "stderr": "bashcorpus: line 1: cat: No such file or directory\nbashcorpus: line 1: cat: command not found\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "path_unset_external_not_found",
+      "script": "unset PATH; cat /dev/null; echo $?; PATH=/usr/bin:/bin; cat /dev/null; echo $?; nosuchcmd; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "127\n0\n127\n",
+      "stderr": "bashcorpus: line 1: cat: No such file or directory\nbashcorpus: line 1: nosuchcmd: command not found\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "path_non_executable_file_permission_denied",
+      "script": "touch mycmd; chmod 644 mycmd; PATH=\":$PATH\" mycmd; echo $?; chmod +x mycmd; PATH=\":$PATH\" mycmd; echo $?; rm mycmd",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "126\n0\n",
+      "stderr": "bashcorpus: line 1: ./mycmd: Permission denied\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "path_directory_in_path_is_skipped",
+      "script": "mkdir mycmd; PATH=\":$PATH\" mycmd; echo $?; rmdir mycmd",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "127\n",
+      "stderr": "bashcorpus: line 1: mycmd: command not found\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "path_temp_assignment_not_hashed",
+      "script": "cat /dev/null; PATH=/nonexistent cat /dev/null; echo $?; cat /dev/null; echo $?; hash | wc -l",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "127\n0\n2\n",
+      "stderr": "bashcorpus: line 1: cat: command not found\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "path_change_clears_hash",
+      "script": "cat /dev/null; hash | wc -l; PATH=\"$PATH\"; hash | wc -l; cat /dev/null; PATH=/usr/bin:/bin; hash | wc -l",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "2\n1\n1\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "source_sets_variables",
+      "script": "printf 'v=from-file\\nw=1\\n' > lib; . lib; echo \"[$v $w]\"; source lib; echo \"[$v]\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[from-file 1]\n[from-file]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "lib": "v=from-file\nw=1\n"
+      }
+    },
+    {
+      "name": "source_with_arguments",
+      "script": "printf 'echo \"args: $# [$1] [$2]\"\\n' > lib; . lib a b; source lib x; set -- outer; . lib inner; echo \"[$1]\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "args: 2 [a] [b]\nargs: 1 [x] []\nargs: 1 [inner] []\n[outer]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "lib": "echo \"args: $# [$1] [$2]\"\n"
+      }
+    },
+    {
+      "name": "source_defines_function",
+      "script": "printf 'f() { echo fn-from-file; }\\n' > lib; . lib; f; type -t f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "fn-from-file\nfunction\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "lib": "f() { echo fn-from-file; }\n"
+      }
+    },
+    {
+      "name": "source_return_status",
+      "script": "printf 'echo before; return 3; echo after\\n' > lib; . lib; echo \"status $?\"; (source lib); echo \"sub $?\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "before\nstatus 3\nbefore\nsub 3\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "lib": "echo before; return 3; echo after\n"
+      }
+    },
+    {
+      "name": "source_missing_file",
+      "script": ". nosuch; echo $?; source nosuch; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n1\n",
+      "stderr": "bashcorpus: line 1: nosuch: No such file or directory\nbashcorpus: line 1: nosuch: No such file or directory\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "source_no_argument",
+      "script": ". ; echo $?; source; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "2\n2\n",
+      "stderr": "bashcorpus: line 1: .: filename argument required\n.: usage: . filename [arguments]\nbashcorpus: line 1: source: filename argument required\nsource: usage: source filename [arguments]\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "source_last_command_status",
+      "script": "printf 'false\\n' > lib; . lib; echo $?; printf 'true\\n' > lib; source lib; echo $?; printf '' > lib; . lib; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n0\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "lib": ""
+      }
+    },
+    {
+      "name": "source_under_set_e",
+      "script": "set -e; printf 'false\\n' > lib; . lib; echo not-reached",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "",
+      "stderr": "",
+      "exit_status": 1,
+      "files_after": {
+        "lib": "false\n"
+      }
+    },
+    {
+      "name": "source_in_function_scope",
+      "script": "printf 'v=inner\\n' > lib; f() { . lib; }; f; echo \"[$v]\"; g() { local v=local; . lib; echo \"[$v]\"; }; g",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[inner]\n[inner]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "lib": "v=inner\n"
+      }
+    },
+    {
+      "name": "source_searches_path_then_cwd",
+      "script": "printf 'echo found\\n' > lib; PATH=\":$PATH\" source lib; PATH=/nonexistent source lib; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "found\nfound\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "lib": "echo found\n"
+      }
+    },
+    {
+      "name": "source_bash_source_and_funcname",
+      "script": "printf 'echo \"src: ${BASH_SOURCE[0]} fn: [${FUNCNAME[0]}] $0\"\\n' > lib; . lib; f() { . lib; }; f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "src: lib fn: [] bashcorpus\nsrc: lib fn: [source] bashcorpus\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "lib": "echo \"src: ${BASH_SOURCE[0]} fn: [${FUNCNAME[0]}] $0\"\n"
+      }
+    },
+    {
+      "name": "source_set_positionals_persist",
+      "script": "printf 'set -- inner\\necho \"in: [$1]\"\\n' > lib; set -- outer; . lib; echo \"out: [$1]\"; shift; . lib; echo \"out2: [$1]\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "in: [inner]\nout: [inner]\nin: [inner]\nout2: [inner]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "lib": "set -- inner\necho \"in: [$1]\"\n"
+      }
+    },
+    {
+      "name": "ifs_effect_on_for_over_positionals",
+      "script": "set -- 'a:b' 'c:d'; IFS=:; for x in $@; do echo \"[$x]\"; done; unset IFS; for x in $@; do echo \"[$x]\"; done; IFS=:; for x in \"$@\"; do echo \"[$x]\"; done; unset IFS",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\n[b]\n[c]\n[d]\n[a:b]\n[c:d]\n[a:b]\n[c:d]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "ifs_split_then_glob",
+      "script": "touch c1d; set -- 'c?d' 'a*'; IFS=,; for x in $*; do echo \"[$x]\"; done; unset IFS; for x in $*; do echo \"[$x]\"; done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[c1d]\n[a*]\n[c1d]\n[a*]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "c1d": ""
+      }
+    },
+    {
+      "name": "for_over_unquoted_var_with_glob",
+      "script": "touch a1 a2; x='a* b'; for f in $x; do echo \"[$f]\"; done; for f in \"$x\"; do echo \"[$f]\"; done; y='*'; for f in $y; do echo \"[$f]\"; done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a1]\n[a2]\n[b]\n[a* b]\n[a1]\n[a2]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a1": "",
+        "a2": ""
+      }
+    }
+  ]
+}

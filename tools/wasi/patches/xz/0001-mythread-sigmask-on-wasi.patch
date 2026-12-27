@@ -1,0 +1,23 @@
+From: tools/wasi
+Subject: mythread.h: WASI builds have sigprocmask()
+
+Without threading, xz's signals.c calls mythread_sigmask() unconditionally,
+but mythread.h only defines it when the platform is not "wasm without
+Emscripten" - a leftover from Emscripten, which has no sigprocmask(). A WASI
+build of these tools links a sigprocmask() stand-in (tools/wasi/shim), so
+allow __wasi__ too. Without this, the build fails with "call to undeclared
+function 'mythread_sigmask'" in src/xz/signals.c.
+
+--- a/src/common/mythread.h
++++ b/src/common/mythread.h
+@@ -78,7 +78,8 @@ do { \
+ } while (0)
+ 
+ 
++/* WASI builds of these tools provide sigprocmask() (tools/wasi/shim). */
+ #if !(defined(_WIN32) && !defined(__CYGWIN__)) \
+-		&& (!defined(__wasm__) || defined(__EMSCRIPTEN__))
++		&& (!defined(__wasm__) || defined(__EMSCRIPTEN__) || defined(__wasi__))
+ // Use sigprocmask() to set the signal mask in single-threaded programs.
+ #include <signal.h>
+ 

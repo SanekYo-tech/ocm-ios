@@ -30,6 +30,8 @@ settings:
 packages:
   ShellCore:
     path: Packages/ShellCore
+  MarkdownKit:
+    path: Packages/MarkdownKit
 
 targets:
   OpenCodeMobile:
@@ -49,6 +51,8 @@ targets:
       - path: THIRD_PARTY.md
     dependencies:
       - package: ShellCore
+      # Markdown answers, block by block.
+      - package: MarkdownKit
       - framework: Vendor/ios_system.xcframework
         embed: true
         link: true

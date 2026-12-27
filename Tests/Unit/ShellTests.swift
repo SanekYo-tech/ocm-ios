@@ -374,12 +374,27 @@ final class ShellTests: XCTestCase {
         XCTAssertTrue(result.output.hasPrefix("200") || result.output.hasPrefix("3"), result.output)
     }
 
-    /// `pip` is `python3 -m pip` under its own name. pip needs the select module; where the
-    /// binary modules do not load (the simulator test host) there is nothing to run.
+    func testLastStatusReflectsEveryCommandKind() async throws {
+        let missing = try await runShell("cat /nonexistent; echo $?", cwd: sandbox.path)
+        XCTAssertTrue(missing.output.hasSuffix("\n1\n") || missing.output == "1\n", missing.output)
+
+        let falseCmd = try await runShell("false; echo $?", cwd: sandbox.path)
+        XCTAssertEqual(falseCmd.output, "1\n", falseCmd.output)
+
+        let curlFail = try await runShell("curl -sS http://127.0.0.1:9/; echo $?", cwd: sandbox.path)
+        XCTAssertTrue(curlFail.output.hasSuffix("\n7\n") || curlFail.output == "7\n", curlFail.output)
+
+        let ncClosed = try await runShell("nc -z -G 2 127.0.0.1 9; echo $?", cwd: sandbox.path)
+        XCTAssertTrue(ncClosed.output.hasSuffix("\n1\n") || ncClosed.output == "1\n", ncClosed.output)
+
+        try await PythonRuntime.warmUp(in: sandbox.url)
+        let pyExit = try await runShell("python3 -c \"import sys; sys.exit(3)\"; echo $?", cwd: sandbox.path)
+        XCTAssertEqual(pyExit.output, "3\n", pyExit.output)
+    }
+
+    /// `pip` is `python3 -m pip` under its own name.
     func testPipCommandRunsThePipModule() async throws {
         try await PythonRuntime.warmUp(in: sandbox.url)
-        let probe = try await runPython("python3 -c \"import select\"", cwd: sandbox.url)
-        try XCTSkipIf(probe.code != ShellExitCode.ok, "the binary modules do not load here, and pip needs select: \(probe.text)")
         let result = try await runShell("pip --version", cwd: sandbox.path)
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
         XCTAssertTrue(result.output.contains("pip 26."), result.output)

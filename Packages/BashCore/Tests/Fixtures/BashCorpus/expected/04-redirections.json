@@ -1,0 +1,1163 @@
+{
+  "bash": {
+    "path": "/bin/bash",
+    "version": "5.2.21(1)-release",
+    "banner": "GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)"
+  },
+  "category": "redirections",
+  "source_sha256": "dd4d01a73e1de0e13c36cc3556c4f53e32c4cda5dde6f56197de4c5a6cc1458b",
+  "environment": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "C",
+    "LANG": "C",
+    "TZ": "UTC",
+    "TERM": "dumb",
+    "HOME": "<tmp>/home (the working directory is <tmp>/work; a fresh <tmp> per run)",
+    "stdin": "the case's `stdin` as a regular file; /dev/null when empty",
+    "argv0": "bashcorpus",
+    "bash_options": "--noprofile --norc   (then `-O <name>` for every entry of a case's `shopt` list)   -c"
+  },
+  "cases": [
+    {
+      "name": "output_redirect_truncates",
+      "script": "printf 'a\\nb\\n' > f; printf 'c\\n' > f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "c\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "c\n"
+      }
+    },
+    {
+      "name": "append_redirect",
+      "script": "printf 'a\\n' > f; printf 'b\\n' >> f; printf 'c\\n' >> f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "a\nb\nc\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb\nc\n"
+      }
+    },
+    {
+      "name": "append_creates_missing_file",
+      "script": "printf 'x\\n' >> f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "x\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "x\n"
+      }
+    },
+    {
+      "name": "input_redirect",
+      "script": "cat < f",
+      "stdin": "",
+      "files": {
+        "f": "hi\n"
+      },
+      "env": {},
+      "params": [],
+      "stdout": "hi\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "hi\n"
+      }
+    },
+    {
+      "name": "rw_redirect_defaults_to_stdin_and_creates_file",
+      "script": "<> f; echo $?; wc -c < f; printf 'a\\n' > g; cat <> g",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n0\na\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "",
+        "g": "a\n"
+      }
+    },
+    {
+      "name": "rw_redirect_writes_at_start",
+      "script": "printf 'abcdef' > f; printf 'XY' 1<> f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "XYcdef",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "XYcdef"
+      }
+    },
+    {
+      "name": "clobber_default_overwrites",
+      "script": "printf 'old\\n' > f; printf 'new\\n' > f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "new\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "new\n"
+      }
+    },
+    {
+      "name": "noclobber_blocks_truncation",
+      "script": "set -C; printf 'old\\n' > f; printf 'new\\n' > f; echo $?; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\nold\n",
+      "stderr": "bashcorpus: line 1: f: cannot overwrite existing file\n",
+      "exit_status": 0,
+      "files_after": {
+        "f": "old\n"
+      }
+    },
+    {
+      "name": "noclobber_force_with_bar",
+      "script": "set -C; printf 'old\\n' > f; printf 'new\\n' >| f; echo $?; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\nnew\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "new\n"
+      }
+    },
+    {
+      "name": "noclobber_allows_append",
+      "script": "set -C; printf 'a\\n' > f; printf 'b\\n' >> f; echo $?; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\na\nb\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb\n"
+      }
+    },
+    {
+      "name": "noclobber_append_creates_file",
+      "script": "set -C; printf 'a\\n' >> f; echo $?; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\na\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\n"
+      }
+    },
+    {
+      "name": "noclobber_turned_off",
+      "script": "set -o noclobber; printf 'a\\n' > f; set +o noclobber; printf 'b\\n' > f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "b\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "b\n"
+      }
+    },
+    {
+      "name": "noclobber_dev_null_allowed",
+      "script": "set -C; echo x > /dev/null; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "stderr_redirect",
+      "script": "(echo out; echo err >&2) 2> e; cat e",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "out\nerr\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "e": "err\n"
+      }
+    },
+    {
+      "name": "two_gt_one_both_to_stdout",
+      "script": "(echo out; echo err >&2) 2>&1 | cat",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "out\nerr\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "ampersand_gt_both_to_file",
+      "script": "(echo out; echo err >&2) &> f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "out\nerr\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "out\nerr\n"
+      }
+    },
+    {
+      "name": "ampersand_gtgt_appends",
+      "script": "(echo a; echo b >&2) &> f; (echo c; echo d >&2) &>> f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "a\nb\nc\nd\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb\nc\nd\n"
+      }
+    },
+    {
+      "name": "order_stdout_file_then_stderr_dup",
+      "script": "(echo out; echo err >&2) > f 2>&1; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "out\nerr\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "out\nerr\n"
+      }
+    },
+    {
+      "name": "order_stderr_dup_then_stdout_file",
+      "script": "(echo out; echo err >&2) 2>&1 > f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "err\nout\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "out\n"
+      }
+    },
+    {
+      "name": "append_both_to_same_file",
+      "script": "(echo out; echo err >&2) >> f 2>&1; (echo out2; echo err2 >&2) &>> f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "out\nerr\nout2\nerr2\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "out\nerr\nout2\nerr2\n"
+      }
+    },
+    {
+      "name": "fd_dup_input_shares_offset",
+      "script": "exec 3< f; cat 0<&3; cat <&3; exec 3>&-; echo $?",
+      "stdin": "",
+      "files": {
+        "f": "dup\n"
+      },
+      "env": {},
+      "params": [],
+      "stdout": "dup\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "dup\n"
+      }
+    },
+    {
+      "name": "dup_redirection_with_filename_is_ambiguous",
+      "script": "cat 0<& f; echo $?",
+      "stdin": "",
+      "files": {
+        "f": "dup\n"
+      },
+      "env": {},
+      "params": [],
+      "stdout": "1\n",
+      "stderr": "bashcorpus: line 1: f: ambiguous redirect\n",
+      "exit_status": 0,
+      "files_after": {
+        "f": "dup\n"
+      }
+    },
+    {
+      "name": "fd_dup_stdout_to_stderr",
+      "script": "echo hi 1>&2 2> f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "",
+      "stderr": "hi\n",
+      "exit_status": 0,
+      "files_after": {
+        "f": ""
+      }
+    },
+    {
+      "name": "close_stdout_for_builtin",
+      "script": "echo hidden >&-; echo \"status $?\"; echo b",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "status 1\nb\n",
+      "stderr": "bashcorpus: line 1: echo: write error: Bad file descriptor\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "close_stderr_for_builtin",
+      "script": "{ echo err >&2; } 2>&-; echo \"closed: $?\"; echo err >&2; echo \"open: $?\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "closed: 1\nopen: 0\n",
+      "stderr": "err\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "close_stdin_for_read",
+      "script": "read -r x <&-; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n",
+      "stderr": "bashcorpus: line 1: read: read error: 0: Bad file descriptor\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "high_fd_numbers",
+      "script": "exec 20>&1; echo via20 >&20; exec 20>&-; echo done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "via20\ndone\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "exec_save_and_restore_stdout",
+      "script": "exec 3>&1 1> f; echo to-file; exec 1>&3 3>&-; echo to-terminal; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "to-terminal\nto-file\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "to-file\n"
+      }
+    },
+    {
+      "name": "exec_stderr_to_file_persists",
+      "script": "exec 2> e; echo err >&2; echo out; exec 2>&-; cat e",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "out\nerr\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "e": "err\n"
+      }
+    },
+    {
+      "name": "exec_stdin_from_file",
+      "script": "exec < f; read -r a; read -r b; echo \"$a|$b\"",
+      "stdin": "",
+      "files": {
+        "f": "one\ntwo\n"
+      },
+      "env": {},
+      "params": [],
+      "stdout": "one|two\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "one\ntwo\n"
+      }
+    },
+    {
+      "name": "exec_stdout_to_stderr_and_back",
+      "script": "exec 3>&1 1>&2; echo e; exec 1>&3 3>&-; echo o",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "o\n",
+      "stderr": "e\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "exec_redirect_failure_keeps_shell_running",
+      "script": "exec < nosuch; echo $?; echo alive",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\nalive\n",
+      "stderr": "bashcorpus: line 1: nosuch: No such file or directory\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "exec_command_not_found_exits_shell",
+      "script": "exec nosuchcmd; echo not-reached",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "",
+      "stderr": "bashcorpus: line 1: exec: nosuchcmd: not found\n",
+      "exit_status": 127,
+      "files_after": {}
+    },
+    {
+      "name": "execfail_shopt_keeps_shell_after_failed_exec",
+      "script": "shopt -s execfail; exec nosuchcmd; echo $?; echo alive",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "127\nalive\n",
+      "stderr": "bashcorpus: line 1: exec: nosuchcmd: not found\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "multiple_output_redirections_last_wins",
+      "script": "echo a > f > g; wc -c < f; wc -c < g",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n2\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "",
+        "g": "a\n"
+      }
+    },
+    {
+      "name": "redirect_before_command",
+      "script": "> g echo b; cat g",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "b\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "g": "b\n"
+      }
+    },
+    {
+      "name": "heredoc_basic",
+      "script": "cat <<EOF\nhello\nworld\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "hello\nworld\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_empty_body",
+      "script": "cat <<EOF | wc -c\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_expands_variables",
+      "script": "x=1\ncat <<EOF\nvalue is $x and ${x}2\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "value is 1 and 12\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_quoted_delimiter_no_expansion",
+      "script": "cat <<'EOF'\n$x `cmd` \\n\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "$x `cmd` \\n\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_partly_quoted_delimiter",
+      "script": "cat <<E\"O\"F\n$x\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "$x\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_backslash_escapes_dollar",
+      "script": "x=1\ncat <<EOF\n\\$x is \\$x, x is $x\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "$x is $x, x is 1\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_unquoted_backslash_before_other_chars_kept",
+      "script": "cat <<EOF\n\\n stays, \\q stays, a lone \\\\ is one\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "\\n stays, \\q stays, a lone \\ is one\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_backslash_newline_removed",
+      "script": "cat <<EOF\na\\\nb\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "ab\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_quotes_in_body_literal",
+      "script": "cat <<EOF\n\"double\" 'single' aren't\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "\"double\" 'single' aren't\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_dash_strips_leading_tabs",
+      "script": "cat <<-EOF\n\tindented\n\t\tdone\n    four-spaces\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "indented\ndone\n    four-spaces\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_dash_space_indented_delimiter_not_recognized",
+      "script": "cat <<-EOF\n    spaces\n  EOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "    spaces\n  EOF\n",
+      "stderr": "bashcorpus: line 3: warning: here-document at line 1 delimited by end-of-file (wanted `EOF')\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_delimiter_with_leading_spaces_not_recognized",
+      "script": "cat <<EOF\nx\n  EOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "x\n  EOF\n",
+      "stderr": "bashcorpus: line 3: warning: here-document at line 1 delimited by end-of-file (wanted `EOF')\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_unterminated",
+      "script": "cat <<EOF\nlast line",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "last line\n",
+      "stderr": "bashcorpus: line 2: warning: here-document at line 1 delimited by end-of-file (wanted `EOF')\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_command_substitution_in_body",
+      "script": "cat <<EOF\ntoday is $(echo fixed)\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "today is fixed\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_backticks_in_body",
+      "script": "cat <<EOF\nresult: `echo bt`\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "result: bt\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_arithmetic_in_body",
+      "script": "cat <<EOF\n$((2+3))\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "5\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "two_heredocs_last_wins",
+      "script": "cat <<A <<B\nfirst\nA\nsecond\nB",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "second\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_in_command_substitution",
+      "script": "x=$(cat <<EOF\nsub\nEOF\n); printf '[%s]\\n' \"$x\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[sub]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_in_command_substitution_quoted",
+      "script": "echo \"$(cat <<'EOF'\n'$x'\nEOF\n)\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "'$x'\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_in_braces",
+      "script": "{ cat <<EOF; echo after; }\nin-braces\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "in-braces\nafter\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_in_function",
+      "script": "f() { cat <<EOF\nin function $1\nEOF\n}\nf arg",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "in function arg\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_in_pipeline",
+      "script": "cat <<EOF | tr a-z A-Z\npipe\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "PIPE\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_overrides_pipe_stdin",
+      "script": "echo x | cat <<EOF\nsecond\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "second\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_with_output_redirect",
+      "script": "cat <<EOF > f\nsaved\nEOF\ncat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "saved\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "saved\n"
+      }
+    },
+    {
+      "name": "heredoc_into_read",
+      "script": "read -r a b <<EOF\nx y\nEOF\necho \"$a|$b\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "x|y\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_into_while",
+      "script": "while read -r l; do echo \"[$l]\"; done <<EOF\none\ntwo\nEOF",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[one]\n[two]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "heredoc_inside_braces_group_stderr",
+      "script": "{ cat <<EOF; echo err >&2; } 2> e\nbody\nEOF\ncat e",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "body\nerr\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "e": "err\n"
+      }
+    },
+    {
+      "name": "here_string_basic",
+      "script": "cat <<< \"hello\"; cat <<< 'a b'",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "hello\na b\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "here_string_adds_newline",
+      "script": "wc -c <<< \"abc\"; wc -c <<< \"\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "4\n1\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "here_string_quotes_removed",
+      "script": "x='a  b'; cat <<< \"$x\"; cat <<< $x; y='\"q\"'; cat <<< \"$y\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "a  b\na  b\n\"q\"\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "here_string_into_while",
+      "script": "while read -r l; do echo \"[$l]\"; done <<< \"a b\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a b]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "redirect_compound_for",
+      "script": "for i in 1 2 3; do echo $i; done > f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n2\n3\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "1\n2\n3\n"
+      }
+    },
+    {
+      "name": "redirect_compound_braces_stderr",
+      "script": "{ echo out; echo err >&2; } 2> e; cat e",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "out\nerr\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "e": "err\n"
+      }
+    },
+    {
+      "name": "redirect_compound_if",
+      "script": "if true; then echo yes; fi > f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "yes\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "yes\n"
+      }
+    },
+    {
+      "name": "redirect_compound_subshell",
+      "script": "(echo sub; exit 3) > f; echo $?; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "3\nsub\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "sub\n"
+      }
+    },
+    {
+      "name": "redirect_compound_function_call",
+      "script": "f() { echo fn; }; f > o 2> e; cat o e",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "fn\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "e": "",
+        "o": "fn\n"
+      }
+    },
+    {
+      "name": "truncate_same_file_before_reading",
+      "script": "printf 'a\\nb\\n' > f; while read -r l; do echo \"$l\"; done < f > f; wc -c < f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": ""
+      }
+    },
+    {
+      "name": "while_read_from_redirect_sees_file",
+      "script": "printf 'a\\nb\\n' > f; n=0; while read -r l; do n=$((n+1)); done < f; echo \"$n\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "2\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb\n"
+      }
+    },
+    {
+      "name": "missing_input_file",
+      "script": "cat < nosuch; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n",
+      "stderr": "bashcorpus: line 1: nosuch: No such file or directory\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "missing_output_directory",
+      "script": "echo hi > nosuchdir/f; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n",
+      "stderr": "bashcorpus: line 1: nosuchdir/f: No such file or directory\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "directory_as_input",
+      "script": "mkdir d; read -r x < d; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n",
+      "stderr": "bashcorpus: line 1: read: read error: 0: Is a directory\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "directory_as_output",
+      "script": "mkdir d; echo hi > d; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n",
+      "stderr": "bashcorpus: line 1: d: Is a directory\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "directory_as_append_target",
+      "script": "mkdir d; echo hi >> d; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n",
+      "stderr": "bashcorpus: line 1: d: Is a directory\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "dev_null_discards",
+      "script": "echo hidden > /dev/null; echo visible; cat < /dev/null | wc -c; echo err 2> /dev/null",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "visible\n0\nerr\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "dev_stdin_redirect",
+      "script": "cat < /dev/stdin; cat /dev/stdin",
+      "stdin": "in\n",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "in\nin\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "dev_stdin_is_pipe",
+      "script": "echo piped | cat /dev/stdin",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "piped\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "dev_stdout",
+      "script": "echo via-dev > /dev/stdout",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "via-dev\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "dev_stderr",
+      "script": "echo e > /dev/stderr; echo o",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "o\n",
+      "stderr": "e\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "append_to_pipe_via_dev_stdout",
+      "script": "echo first >> /dev/stdout | cat",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "first\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "redirection_error_before_stderr_redirect",
+      "script": "cat < nosuch 2> e; echo $?; cat e",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n",
+      "stderr": "bashcorpus: line 1: nosuch: No such file or directory\ncat: e: No such file or directory\n",
+      "exit_status": 1,
+      "files_after": {}
+    },
+    {
+      "name": "redirection_error_after_stderr_redirect",
+      "script": "cat 2> e < nosuch; echo $?; cat e",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\nbashcorpus: line 1: nosuch: No such file or directory\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "e": "bashcorpus: line 1: nosuch: No such file or directory\n"
+      }
+    },
+    {
+      "name": "shell_errors_follow_exec_stderr",
+      "script": "exec 2> e; nosuchcmd; echo $?; exec 2>&-; cat e",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "127\nbashcorpus: line 1: nosuchcmd: command not found\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "e": "bashcorpus: line 1: nosuchcmd: command not found\n"
+      }
+    }
+  ]
+}

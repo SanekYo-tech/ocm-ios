@@ -1,0 +1,1177 @@
+{
+  "bash": {
+    "path": "/bin/bash",
+    "version": "5.2.21(1)-release",
+    "banner": "GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)"
+  },
+  "category": "loops-functions",
+  "source_sha256": "e1a48d0522daa72bebb5fd2940e5fb369c5f1cd811872db88c325d5c81eb9dad",
+  "environment": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "C",
+    "LANG": "C",
+    "TZ": "UTC",
+    "TERM": "dumb",
+    "HOME": "<tmp>/home (the working directory is <tmp>/work; a fresh <tmp> per run)",
+    "stdin": "the case's `stdin` as a regular file; /dev/null when empty",
+    "argv0": "bashcorpus",
+    "bash_options": "--noprofile --norc   (then `-O <name>` for every entry of a case's `shopt` list)   -c"
+  },
+  "cases": [
+    {
+      "name": "for_over_words",
+      "script": "for x in a b c; do echo \"$x\"; done; for x in 1 2 3; do printf '%s ' \"$x\"; done; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "a\nb\nc\n1 2 3 \n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_word_splitting_of_variable",
+      "script": "x=\"a  b\"; for w in $x; do echo \"[$w]\"; done; for w in \"$x\"; do echo \"[$w]\"; done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\n[b]\n[a  b]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_glob_expansion",
+      "script": "for f in *.txt; do echo \"$f\"; done",
+      "stdin": "",
+      "files": {
+        "a.txt": "",
+        "b.txt": "",
+        "c.dat": ""
+      },
+      "env": {},
+      "params": [],
+      "stdout": "a.txt\nb.txt\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "a.txt": "",
+        "b.txt": "",
+        "c.dat": ""
+      }
+    },
+    {
+      "name": "for_no_match_keeps_pattern",
+      "script": "for f in *.nope; do echo \"[$f]\"; done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[*.nope]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_empty_list_no_iterations",
+      "script": "n=0; for x in; do n=$((n+1)); done; echo \"$n $?\"; for x in \"\"; do n=$((n+1)); done; echo \"$n\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0 0\n1\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_in_array_quoted",
+      "script": "a=(\"a b\" c); for x in \"${a[@]}\"; do echo \"[$x]\"; done; for x in \"${a[*]}\"; do echo \"[$x]\"; done; for x in \"${a[0]}\"; do echo \"[$x]\"; done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a b]\n[c]\n[a b c]\n[a b]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_in_positionals",
+      "script": "for a; do echo \"[$a]\"; done; for a in \"$@\"; do echo \"[$a]\"; done; for a in \"$*\"; do echo \"[$a]\"; done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [
+        "x",
+        "y z"
+      ],
+      "stdout": "[x]\n[y z]\n[x]\n[y z]\n[x y z]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_over_command_substitution",
+      "script": "for f in $(printf 'a\\nb'); do echo \"[$f]\"; done; for f in \"$(printf 'a\\nb')\"; do echo \"[$f]\"; done; for i in $(seq 1 3); do printf '%s ' \"$i\"; done; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\n[b]\n[a\nb]\n1 2 3 \n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_c_style",
+      "script": "for (( i=0; i<3; i++ )); do echo $i; done; for (( i=0, j=5; i<j; i++, j-- )); do echo \"$i $j\"; done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n1\n2\n0 5\n1 4\n2 3\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_c_style_infinite_with_break",
+      "script": "for ((;;)); do echo once; break; done; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "once\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_c_style_variables_persist",
+      "script": "for (( i=0; i<2; i++ )); do :; done; echo \"$i\"; for (( i=5; i<0; i++ )); do echo no; done; echo \"$? [$i]\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "2\n0 [5]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_c_style_arithmetic_expressions",
+      "script": "x=2; for (( x = x * 2; x < 20; x += 3 )); do echo $x; done; echo $x",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "4\n7\n10\n13\n16\n19\n22\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "break_and_continue",
+      "script": "for i in 1 2 3 4 5; do [[ $i == 2 ]] && continue; [[ $i == 4 ]] && break; echo $i; done; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n3\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "break_n_nested",
+      "script": "for i in 1 2 3; do for j in a b; do echo \"$i$j\"; [[ $i$j == 2a ]] && break 2; done; done; echo done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1a\n1b\n2a\ndone\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "continue_n_nested",
+      "script": "for i in 1 2 3; do for j in a b; do [[ $j == b ]] && continue 2; echo \"$i$j\"; done; echo inner-end; done; echo outer-end",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1a\n2a\n3a\nouter-end\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "break_in_while",
+      "script": "i=0; while true; do i=$((i+1)); (( i > 2 )) && break; done; echo \"$i $?\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "3 0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "break_outside_loop_error",
+      "script": "break; echo $?; continue; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n0\n",
+      "stderr": "bashcorpus: line 1: break: only meaningful in a `for', `while', or `until' loop\nbashcorpus: line 1: continue: only meaningful in a `for', `while', or `until' loop\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "loop_status_is_last_body_command",
+      "script": "for i in 1 2; do false; done; echo $?; for i in 1 2; do [[ $i == 1 ]]; done; echo $?; while false; do :; done; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n1\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_loop_in_subshell",
+      "script": "(for i in 1 2; do echo $i; done); for i in 1 2; do :; done; echo \"$i\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n2\n2\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "loop_in_pipeline_runs_in_subshell",
+      "script": "n=0; for i in 1 2 3; do n=$((n+1)); done | cat; echo \"n=$n\"; while read -r l; do n=$((n+1)); done <<< \"$(printf 'a\\nb')\"; echo \"n=$n\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "n=0\nn=2\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "for_with_redirection",
+      "script": "for i in 1 2; do echo $i; done > f; cat f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n2\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "1\n2\n"
+      }
+    },
+    {
+      "name": "for_body_on_one_line",
+      "script": "for i in a b; do echo \"[$i]\"; done; for i in a b; do echo \"$i\"; echo \"$i$i\"; done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\n[b]\na\naa\nb\nbb\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "while_condition_list",
+      "script": "i=0; while (( i < 3 )); do echo $i; i=$((i+1)); done; echo \"$i $?\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n1\n2\n3 0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "while_read_from_redirect",
+      "script": "printf 'a\\nb\\n' > f; while read -r l; do echo \"[$l]\"; done < f; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\n[b]\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb\n"
+      }
+    },
+    {
+      "name": "while_read_variable_visible_after_loop",
+      "script": "printf 'a\\nb\\n' > f; n=0; while read -r l; do n=$((n+1)); done < f; echo \"n=$n l=[$l]\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "n=2 l=[]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb\n"
+      }
+    },
+    {
+      "name": "while_read_from_pipe_variable_lost",
+      "script": "n=0; printf 'a\\nb\\n' | while read -r l; do n=$((n+1)); done; echo \"n=$n\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "n=0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "while_read_last_line_without_newline",
+      "script": "printf 'a\\nb' > f; while read -r l; do echo \"[$l]\"; done < f; echo \"status $? l=[$l]\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\nstatus 0 l=[b]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb"
+      }
+    },
+    {
+      "name": "while_loop_status_is_last_body_status",
+      "script": "printf 'a\\nb\\n' > f; while read -r l; do :; done < f; echo $?; while read -r l; do false; done < f; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n1\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb\n"
+      }
+    },
+    {
+      "name": "while_read_ifs_read_r",
+      "script": "printf '  a  b  \\n' > f; while read -r l; do echo \"[$l]\"; done < f; while IFS= read -r l; do echo \"[$l]\"; done < f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a  b]\n[  a  b  ]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "  a  b  \n"
+      }
+    },
+    {
+      "name": "while_read_backslash_handling",
+      "script": "printf 'a\\\\tb c\\\\\\\\d\\n' > f; while read -r l; do echo \"[$l]\"; done < f; while read l; do echo \"[$l]\"; done < f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a\\tb c\\\\d]\n[atb c\\d]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\\tb c\\\\d\n"
+      }
+    },
+    {
+      "name": "while_read_multiple_fields",
+      "script": "printf 'a b c\\nd e\\n' > f; while read -r x y z; do echo \"[$x][$y][$z]\"; done < f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a][b][c]\n[d][e][]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a b c\nd e\n"
+      }
+    },
+    {
+      "name": "while_read_custom_ifs",
+      "script": "printf 'a:b:c\\n' > f; while IFS=: read -r x y z; do echo \"[$x][$y][$z]\"; done < f; while IFS=: read -r x y; do echo \"[$x][$y]\"; done < f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a][b][c]\n[a][b:c]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a:b:c\n"
+      }
+    },
+    {
+      "name": "while_read_nul_delimiter",
+      "script": "printf 'a\\0b\\0' > f; while read -r -d '' l; do echo \"[$l]\"; done < f; echo \"status $?\"; rm f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\n[b]\nstatus 0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "while_read_from_fd",
+      "script": "printf 'a\\nb\\n' > f; exec 3< f; while read -r -u 3 l; do echo \"[$l]\"; done; exec 3<&-; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\n[b]\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb\n"
+      }
+    },
+    {
+      "name": "while_read_from_herestring",
+      "script": "while read -r l; do echo \"[$l]\"; done <<< \"a b\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a b]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "while_read_two_inputs",
+      "script": "printf '1\\n2\\n' > f; printf 'a\\nb\\n' > g; while read -r a && read -r b <&3; do echo \"$a|$b\"; done < f 3< g",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1|a\n2|b\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "1\n2\n",
+        "g": "a\nb\n"
+      }
+    },
+    {
+      "name": "while_read_same_file_twice",
+      "script": "printf '1\\n2\\n' > f; while read -r a; do echo \"a=$a\"; done < f; while read -r b; do echo \"b=$b\"; done < f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "a=1\na=2\nb=1\nb=2\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "1\n2\n"
+      }
+    },
+    {
+      "name": "while_read_skip_with_continue",
+      "script": "printf '1\\nskip\\n2\\n' > f; while read -r l; do [[ $l == skip ]] && continue; echo $l; done < f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n2\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "1\nskip\n2\n"
+      }
+    },
+    {
+      "name": "while_read_in_braces_stage",
+      "script": "printf 'a\\nb\\n' | { while read -r l; do echo \"[$l]\"; done; }; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\n[b]\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "while_read_into_array",
+      "script": "printf 'a b\\nc d\\n' > f; while read -r -a f; do echo \"${#f[@]} ${f[1]}\"; done < f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "2 b\n2 d\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a b\nc d\n"
+      }
+    },
+    {
+      "name": "while_loop_stdin_shared_by_body",
+      "script": "printf 'a\\nb\\nc\\n' > f; while read -r l; do echo \"got $l\"; read -r m; echo \"skip $m\"; done < f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "got a\nskip b\ngot c\nskip \n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb\nc\n"
+      }
+    },
+    {
+      "name": "until_loop",
+      "script": "i=0; until (( i >= 3 )); do echo $i; i=$((i+1)); done; echo \"$i $?\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n1\n2\n3 0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "until_true_never_runs",
+      "script": "n=0; until true; do n=$((n+1)); done; echo \"n=$n $?\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "n=0 0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "until_false_runs_until_break",
+      "script": "n=0; until false; do n=$((n+1)); (( n == 2 )) && break; done; echo \"n=$n\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "n=2\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "until_stops_when_condition_succeeds",
+      "script": "printf 'a\\nb\\n' > f; until read -r l; do echo \"body [$l]\"; done < f; echo \"[$l] $?\"; until ! read -r m; do :; done < f; echo \"[$m]\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a] 0\n[]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "a\nb\n"
+      }
+    },
+    {
+      "name": "while_false_never_runs",
+      "script": "while false; do echo no; done; echo $?; n=0; while (( n < 2 )); do n=$((n+1)); done; echo \"$n $?\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n2 0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "while_read_condition_multiple_commands",
+      "script": "i=0; while (( i < 2 )) && read -r l; do echo \"$i:$l\"; i=$((i+1)); done <<< $'x\\ny\\nz'",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0:x\n1:y\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "select_reads_stdin",
+      "script": "PS3='pick: '; select opt in one two done; do echo \"chose $opt REPLY=$REPLY\"; break; done",
+      "stdin": "1\n",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "chose one REPLY=1\n",
+      "stderr": "1) one\n2) two\n3) done\npick: ",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "select_invalid_then_eof",
+      "script": "select opt in a b; do echo \"REPLY=$REPLY opt=[$opt]\"; break; done",
+      "stdin": "9\n",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "REPLY=9 opt=[]\n",
+      "stderr": "1) a\n2) b\n#? ",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "select_empty_input_line",
+      "script": "PS3='> '; select opt in a b; do [[ $REPLY == q ]] && break; echo \"got [$REPLY] [$opt]\"; done",
+      "stdin": "\n2\nq\n",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "got [2] [b]\n",
+      "stderr": "1) a\n2) b\n> 1) a\n2) b\n> > ",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "select_eof_exits_loop",
+      "script": "select opt in a; do echo never; done; echo \"status $?\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "\nstatus 1\n",
+      "stderr": "1) a\n#? ",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_two_syntaxes",
+      "script": "f() { echo paren; }; function g { echo function-kw; }; f; g; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "paren\nfunction-kw\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_body_on_following_lines",
+      "script": "f()\n{\n  echo nl\n}\nf",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "nl\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_args_and_shift",
+      "script": "f() { echo \"$#:$1\"; shift; echo \"$#:$1 $2\"; }; f a b c",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "3:a\n2:b c\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_no_args",
+      "script": "f() { echo \"$# [$1] [$@]\"; }; f; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0 [] []\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_return_value",
+      "script": "f() { return 3; }; f; echo $?; g() { echo hi; }; g; echo $?; h() { false; }; h; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "3\nhi\n0\n1\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_return_ends_function",
+      "script": "f() { echo before; return; echo after; }; f; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "before\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_return_without_value_uses_last_status",
+      "script": "f() { false; return; }; f; echo $?; g() { true; return; }; g; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_exit_exits_shell",
+      "script": "f() { echo in; exit 7; }; f; echo not-reached",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "in\n",
+      "stderr": "",
+      "exit_status": 7,
+      "files_after": {}
+    },
+    {
+      "name": "function_exit_in_subshell_only",
+      "script": "f() { exit 7; }; (f); echo $?; echo continued",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "7\ncontinued\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_exit_in_command_substitution",
+      "script": "f() { echo out; exit 7; }; x=$(f); echo \"$? [$x]\"; echo done",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "7 [out]\ndone\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_local_vars",
+      "script": "x=global; f() { local x=local; echo $x; }; f; echo $x",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "local\nglobal\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_calls_function",
+      "script": "inner() { echo inner; }; outer() { inner; echo outer; }; outer; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "inner\nouter\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_recursion_factorial",
+      "script": "fact() { (( $1 <= 1 )) && { echo 1; return; }; echo $(( $1 * $(fact $(( $1 - 1 ))) )); }; fact 1; fact 5; fact 10",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n120\n3628800\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_recursion_fibonacci",
+      "script": "fib() { if (( $1 < 2 )); then echo $1; else echo $(( $(fib $(( $1 - 1 ))) + $(fib $(( $1 - 2 ))) )); fi; }; for i in 0 1 2 3 10 15; do fib $i; done | tr '\\n' ' '; echo",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0 1 1 2 55 610 \n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_recursion_local_vars",
+      "script": "f() { local n=$1; (( n == 0 )) && { echo 0; return; }; f $(( n - 1 )); echo $n; }; f 3",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "0\n1\n2\n3\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_funcname",
+      "script": "f() { echo \"${FUNCNAME[0]} ${FUNCNAME[1]} ${#FUNCNAME[@]}\"; }; g() { f; }; g; echo \"[${FUNCNAME[0]}]\"; echo \"${#FUNCNAME[@]}\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "f g 2\n[]\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_passes_args_through",
+      "script": "inner() { echo \"$# [$1] [$2]\"; }; outer() { inner \"$@\"; inner \"$*\"; }; outer a \"b c\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "2 [a] [b c]\n1 [a b c] []\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_own_positionals",
+      "script": "set -- top; f() { set -- inner; echo \"$1\"; }; f x; echo \"$1 $#\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "inner\ntop 1\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_with_redirection",
+      "script": "f() { echo out; echo err >&2; }; f > o 2> e; cat o e",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "out\nerr\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "e": "err\n",
+        "o": "out\n"
+      }
+    },
+    {
+      "name": "function_in_pipeline",
+      "script": "f() { echo in-func; }; f | cat; echo \"${PIPESTATUS[0]}\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "in-func\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_return_status_in_pipeline",
+      "script": "f() { return 3; }; f | cat; echo \"${PIPESTATUS[0]}\"; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "3\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_variables_from_pipeline_lost",
+      "script": "f() { v=inside; }; v=outside; f | cat; echo \"$v\"; f; echo \"$v\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "outside\ninside\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "background_function_and_wait",
+      "script": "f() { echo bg; }; f & wait $!; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "bg\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "background_function_exit_status",
+      "script": "f() { exit 5; }; f & wait $!; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "5\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "unset_f_then_call_fails",
+      "script": "f() { echo f; }; f; unset -f f; f; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "f\n127\n",
+      "stderr": "bashcorpus: line 1: f: command not found\n",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "declare_f_prints_definition",
+      "script": "f() { echo hi; }; declare -f f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "f () \n{ \n    echo hi\n}\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "declare_f_lists_functions",
+      "script": "f() { :; }; g() { :; }; declare -f | grep -E '^[a-z]+ \\(\\)' | sort; declare -f nothere; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "f () \ng () \n1\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "declare_F_prints_names",
+      "script": "f() { :; }; g() { :; }; declare -F | sort; type -t f g nothere; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "declare -f f\ndeclare -f g\nfunction\nfunction\n1\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "type_t_builtin_function_external",
+      "script": "f() { :; }; type -t echo cd cat f nothere; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "builtin\nbuiltin\nfile\nfunction\n1\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_named_like_builtin_overrides",
+      "script": "echo() { builtin echo \"overridden: $*\"; }; echo hi; unset -f echo; echo back",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "overridden: hi\nback\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_shadowing_external",
+      "script": "cat() { echo \"cat-fn $*\"; }; cat f; command cat f; unset -f cat; cat f",
+      "stdin": "",
+      "files": {
+        "f": "real\n"
+      },
+      "env": {},
+      "params": [],
+      "stdout": "cat-fn f\nreal\nreal\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {
+        "f": "real\n"
+      }
+    },
+    {
+      "name": "function_redefined_last_wins",
+      "script": "f() { echo 1; }; f; f() { echo 2; }; f",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "1\n2\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_local_n_nameref_to_argument",
+      "script": "f() { local -n r=$1; r=changed; }; v=orig; w=orig; f v; f w; echo \"$v $w\"",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "changed changed\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_return_trap_runs_after_body",
+      "script": "f() { trap 'echo trap' RETURN; echo body; }; f; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "body\ntrap\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_trap_on_return_inherited_with_functrace",
+      "script": "set -T; trap 'echo returned' RETURN; f() { echo f; }; g() { f; echo g; }; g",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "f\nreturned\ng\nreturned\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_return_trap_not_fired_without_functrace",
+      "script": "trap 'echo returned' RETURN; f() { echo f; }; g() { f; echo g; }; g",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "f\ng\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_trap_exit_inside",
+      "script": "f() { trap 'echo f-exit-trap' EXIT; echo in-f; }; f; echo after",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "in-f\nafter\nf-exit-trap\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_reads_stdin",
+      "script": "f() { read -r l; echo \"[$l]\"; }; f; f",
+      "stdin": "one\ntwo\n",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[one]\n[two]\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_stdin_consumed_by_pipeline",
+      "script": "f() { while read -r l; do echo \"[$l]\"; done; }; printf 'a\\n' | f; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "[a]\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_eval_args",
+      "script": "f() { eval \"echo $1\"; }; f 'hello world'; f 'echo $((2+3))'",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "hello world\necho 5\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    },
+    {
+      "name": "function_in_background_waits_for_input_pipe",
+      "script": "f() { while read -r l; do echo \"f:$l\"; done; }; printf 'a\\nb\\n' | f & wait $!; echo $?",
+      "stdin": "",
+      "files": {},
+      "env": {},
+      "params": [],
+      "stdout": "f:a\nf:b\n0\n",
+      "stderr": "",
+      "exit_status": 0,
+      "files_after": {}
+    }
+  ]
+}

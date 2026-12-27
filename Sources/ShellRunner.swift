@@ -204,7 +204,9 @@ final class ShellRunner: @unchecked Sendable {
         do {
             let tokens = try ScriptTokenizer.tokenize(job.command)
             code = try ExecutionPlan.run(tokens, state: job.state) { command in
-                try self.execute(command, context: &context, job: job, output: output)
+                let status = try self.execute(command, context: &context, job: job, output: output)
+                context.environment.lastStatus = status
+                return status
             }
         } catch let error as ShellSyntaxError {
             // Nothing has run: the whole script is refused.
@@ -734,7 +736,9 @@ final class ShellRunner: @unchecked Sendable {
         do {
             let tokens = try ScriptTokenizer.tokenize(script)
             status = try ExecutionPlan.run(tokens, state: job.state) { command in
-                try self.execute(command, context: &subshell, job: job, output: output)
+                let cmdStatus = try self.execute(command, context: &subshell, job: job, output: output)
+                subshell.environment.lastStatus = cmdStatus
+                return cmdStatus
             }
         } catch let error as ShellSyntaxError {
             output.print("shell: \(error.message)\n")
