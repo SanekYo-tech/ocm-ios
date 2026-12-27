@@ -217,9 +217,21 @@ $rejects
   unset status
   note "install: $(( $(date +%s) - started )) s"
 
-  grep -E '^(MODULE_BUILDTYPE|LIBRARY|LDLIBRARY|BLDLIBRARY|SHAREDMODS) *=' "$src/Makefile" > "$LOGS/vars-$sdk.$arch.txt" || true
-  [ "$(grep -E '^MODULE_BUILDTYPE *=' "$LOGS/vars-$sdk.$arch.txt" | awk '{print $NF}')" = static ] \
+  grep -E '^(LIBRARY|LDLIBRARY|BLDLIBRARY|SHAREDMODS) *=' "$src/Makefile" > "$LOGS/vars-$sdk.$arch.txt" || true
+  # MODULE_BUILDTYPE is a variable of configure (config.status), not of the Makefile. Static
+  # turns the default block of Modules/Setup.stdlib to *static*, and makesetup then writes
+  # every module into the inittab, Modules/config.c.
+  {
+    grep 'MODULE_BUILDTYPE' "$src/config.status"
+    grep -n -E '^\*(static|shared)\*' "$src/Modules/Setup.stdlib"
+    echo "inittab entries: $(grep -c 'PyInit_' "$src/Modules/config.c")"
+  } >> "$LOGS/vars-$sdk.$arch.txt" || true
+  [ "$(sed -n 's/^S\["MODULE_BUILDTYPE"\]="\(.*\)"$/\1/p' "$src/config.status")" = static ] \
     || die "configure did not take MODULE_BUILDTYPE=static for $triple ($(cat "$LOGS/vars-$sdk.$arch.txt"))"
+  for module in _ssl zlib _sqlite3 _ctypes _decimal; do
+    grep -q "{\"$module\", PyInit_$module}" "$src/Modules/config.c" \
+      || die "$module is not a built-in module of $triple: MODULE_BUILDTYPE=static did not reach Modules/Setup.stdlib"
+  done
   local strays
   strays="$(find "$inst/python" -name '*.so' 2>/dev/null | head -n 20)"
   [ -z "$strays" ] || die "the build still produced binary modules for $triple:
