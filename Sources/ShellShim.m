@@ -380,11 +380,6 @@ void OCMShellInit(NSString *root) {
                 initializeEnvironment();
                 joinMainThread = false;
                 sideLoading = true;
-    // A root command whose plist entry says it works on files would run inside an
-    // NSFileCoordinator. Its first use waits for the system's file coordination service,
-    // which can take ten-odd seconds to answer: the first `ls` of a session seemed to hang.
-    // Nothing the shell touches belongs to a remote file provider, so nothing is coordinated.
-    ios_IsMainThread(false);
 
                 // The wait of a command that ignores pthread_cancel is interrupted by a signal
                 // instead (see the wait loop in `OCMExecuteOnConsole`). Dispositions are
@@ -402,6 +397,13 @@ void OCMShellInit(NSString *root) {
                 ios_setMiniRootURL(rootURL);
                 ios_setMiniRoot(root);
                 ios_setDirectoryURL(rootURL);
+                // A root command whose plist entry says it works on files would run inside an
+                // NSFileCoordinator. Its first use waits for the system's file coordination
+                // service, which can take ten-odd seconds to answer: the first `ls` of a session
+                // seemed to hang. Nothing the shell touches belongs to a remote file provider,
+                // so nothing is coordinated. The session must exist by then -- ios_setMiniRootURL
+                // creates it -- since the flag lives in the session.
+                ios_IsMainThread(false);
 
                 ios_setenv("HOME", root.UTF8String, 1);
                 ios_setenv("PWD", root.UTF8String, 1);
