@@ -12,7 +12,8 @@ Checks, each one a reason the app would die on a device if it failed:
 * every entry of the inittab (Modules/config.c of the build tree) has its PyInit symbol,
   so nothing is half-linked;
 * the stdlib tree has no *.so and no lib-dynload: no unsigned Mach-O left behind;
-* every library the framework links is a system library (otool -L, macOS only).
+* every library the framework links is a system library (otool -L, macOS only); its own
+  install name is not one.
 
 The same script runs on Linux against a MODULE_BUILDTYPE=static build made there:
     python3 verify-static.py --framework libpython3.13.so.1.0 --arch x86_64 \\
@@ -113,23 +114,68 @@ def stdlib_problems(stdlib):
     return problems, notes
 
 
-def linked_libraries(binary, otool):
-    """The LC_LOAD_DYLIB names of the binary (otool -L), without the install name."""
-    lines = run([otool, "-L", binary]).splitlines()[1:]
-    return [line.strip().split(" (compatibility")[0] for line in lines if line.strip()]
+# LC_BUILD_VERSION platform numbers.
+PLATFORMS = {"1": "macos", "2": "ios", "3": "tvos", "4": "watchos", "5": "bridgeos", "6": "maccatalyst",
+             "7": "ios-simulator", "8": "tvos-simulator", "9": "watchos-simulator", "10": "driverkit"}
 
 
-def build_platform(binary, otool):
-    """platform and minimum OS from LC_BUILD_VERSION (or the version-min load command)."""
-    text = run([otool, "-l", binary])
-    platform, minos = None, None
+def parse_otool_l(text, own):
+    """The LC_LOAD_DYLIB names out of `otool -L` output. The first line names the binary; in a
+    framework or a dylib the next line is its own install name (LC_ID_DYLIB), once per
+    architecture of a fat file, each behind a header line that ends with a colon."""
+    libraries = []
+    for line in text.splitlines()[1:]:
+        line = line.strip()
+        if not line or line.endswith(":"):
+            continue
+        name = line.split(" (compatibility")[0]
+        if name not in own:
+            libraries.append(name)
+    return sorted(set(libraries))
+
+
+def parse_install_names(text):
+    """The LC_ID_DYLIB names out of `otool -l` output; none for an executable."""
+    names, inside = set(), False
     for line in text.splitlines():
         line = line.strip()
-        if line.startswith("platform "):
-            platform = line.split()[1]
-        elif line.startswith("minos ") and minos is None:
+        if line.startswith("cmd "):
+            inside = line == "cmd LC_ID_DYLIB"
+        elif inside and line.startswith("name "):
+            names.add(line.split()[1])
+    return names
+
+
+def parse_platforms(text):
+    """(platform, minimum OS) per architecture out of `otool -l` output: LC_BUILD_VERSION, or
+    the version-min load command of an older binary ("versionmin", the version it asks for)."""
+    platforms, platform, minos, version_min = [], None, None, False
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("cmd "):
+            if platform is not None:
+                platforms.append((platform, minos))
+            platform = minos = None
+            version_min = line in ("cmd LC_VERSION_MIN_IPHONEOS", "cmd LC_VERSION_MIN_MACOSX")
+        elif line.startswith("platform "):
+            platform = PLATFORMS.get(line.split()[1], line.split()[1])
+        elif line.startswith("minos "):
             minos = line.split()[1]
-    return platform, minos
+        elif version_min and line.startswith("version "):
+            platform, minos = "versionmin", line.split()[1]
+    if platform is not None:
+        platforms.append((platform, minos))
+    return platforms
+
+
+def linked_libraries(binary, otool):
+    """The LC_LOAD_DYLIB names of the binary (otool -L), without its own install name."""
+    own = parse_install_names(run([otool, "-l", binary]))
+    return parse_otool_l(run([otool, "-L", binary]), own)
+
+
+def build_platforms(binary, otool):
+    return parse_platforms(run([otool, "-l", binary]))
 
 
 def main():
@@ -188,13 +234,16 @@ def main():
 
     if args.otool and sys.platform == "darwin":
         libs = linked_libraries(args.framework, args.otool)
-        platform, minos = build_platform(args.framework, args.otool)
+        platforms = build_platforms(args.framework, args.otool)
         result["linked_libraries"] = libs
-        result["platform"] = {"name": platform, "minos": minos}
+        result["platform"] = {"slices": [{"platform": p, "minos": m} for p, m in platforms]}
+        if platforms:
+            result["platform"]["name"], result["platform"]["minos"] = platforms[0]
         external = [lib for lib in libs if not lib.startswith(("/usr/lib/", "/System/Library/"))]
         for lib in external:
             result["problems"].append(f"links a library that is not a system library: {lib}")
-        result["notes"].append(f"platform {platform}, minimum {minos}; links {len(libs)} system libraries")
+        named = ", ".join(f"{p} {m}" for p, m in platforms) or "unknown"
+        result["notes"].append(f"platform {named}; links {len(libs)} system libraries")
 
     print(f"framework: {args.framework}")
     for arch in archs:
