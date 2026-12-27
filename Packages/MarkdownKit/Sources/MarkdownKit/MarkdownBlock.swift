@@ -1,7 +1,7 @@
 /// Inline content. Stage 1 produces only `.text`, `.softBreak`, `.hardBreak` and
 /// `.footnoteReference`; the other nodes are here so that the API does not change
 /// when stage 2 adds inline formatting.
-public indirect enum MarkdownInline: Equatable, Sendable {
+public indirect enum MarkdownInline: Equatable, Hashable, Sendable {
     /// A run of plain text: one piece per line of the block, with breaks between the pieces.
     case text(String)
     /// `` `code` ``

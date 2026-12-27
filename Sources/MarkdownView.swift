@@ -211,8 +211,8 @@ struct MarkdownTableView: View, Equatable {
         ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 0) {
                 GridRow {
-                    ForEach(Array(head.enumerated()), id: \.offset) { column, cell in
-                        cell(cell, column: column)
+                    ForEach(Array(head.enumerated()), id: \.offset) { column, content in
+                        cell(content, column: column)
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(OCTheme.muted)
                     }
@@ -222,8 +222,8 @@ struct MarkdownTableView: View, Equatable {
                     .overlay(OCTheme.line)
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
-                            cell(cell, column: column).font(.footnote)
+                        ForEach(Array(row.enumerated()), id: \.offset) { column, content in
+                            cell(content, column: column).font(.footnote)
                         }
                     }
                 }
