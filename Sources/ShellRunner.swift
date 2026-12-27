@@ -240,6 +240,10 @@ final class ShellRunner: @unchecked Sendable {
         errReader.mainClosed()
         _ = readers.wait(timeout: .now() + .seconds(3))
         interpreter.cleanUpTemporaryFiles()
+        // The commands ran with the process directory in the job's folder (ios_system keeps
+        // one directory for all of them): back to the workspace root, so a folder that goes
+        // away after the job is not left as the current directory.
+        FileManager.default.changeCurrentDirectoryPath(AgentPaths.workspace.path)
 
         var text = output.finish()
         let abandoned = spawner.hadAbandoned

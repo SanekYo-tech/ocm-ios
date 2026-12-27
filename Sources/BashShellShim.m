@@ -17,6 +17,9 @@ extern void ios_IsMainThread(bool value);
 // `ios_fork` spins on it without a bound. Declared here (as in ShellShim.m) so a thread that
 // was cancelled inside its cleanup can never make every later spawn spin forever.
 extern _Atomic(int) cleanup_counter;
+// The environment of one pid, addressed explicitly instead of through the "current pid".
+extern int ios_setenv_pid(const char *variableName, const char *value, int overwrite, pid_t pid);
+extern int ios_unsetenv_pid(const char *variableName, pid_t pid);
 
 // A command that is still running this long after a stop was requested is left to itself
 // (the notice says so) and the shell moves on.
@@ -27,6 +30,11 @@ static const NSTimeInterval kOCMBashNudgeInterval = 0.2;
 static const useconds_t kOCMBashPollInterval = 10000;
 // How long to wait for the cleanups in progress before a spawn (polls at the interval above).
 static const int kOCMBashCleanupWaitSpins = 500;
+// How long a started command gets to register its thread in its pid before the pid is
+// treated as lost (see -wait).
+static const NSTimeInterval kOCMBashStartGrace = 1.0;
+// How often a fork is retried when a cleanup moved the "current pid" under it.
+static const int kOCMBashForkAttempts = 3;
 
 // Spawn construction (session switch, ios_fork, directory, environment, streams and the
 // ios_system call itself) is serialized: ios_system keeps a single "current pid" and a
@@ -69,9 +77,28 @@ static BOOL OCMBashCleanupSettled(void) {
     return NO;
 }
 
+// Makes the process directory one that exists before a session is created: ios_system's
+// initSessionParameters copies -currentDirectoryPath into the new session with strcpy, and
+// that is nil when the process stands in a directory that was deleted (the directory of a
+// job whose folder went away since) -- a crash. The job's own directory is used when it is
+// there, so nothing moves for the command; otherwise the app's documents, the workspace.
+static void OCMBashEnterExistingDirectory(NSString *directory) {
+    NSFileManager *manager = [NSFileManager defaultManager];
+    BOOL isDirectory = NO;
+    NSString *target = nil;
+    if (directory.length > 0 && [manager fileExistsAtPath:directory isDirectory:&isDirectory] && isDirectory) {
+        target = directory;
+    } else {
+        target = [[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] copy];
+    }
+    if (target.length > 0) {
+        [manager changeCurrentDirectoryPath:target];
+    }
+}
+
 // MARK: - Command line serialization
 
-static BOOL OCMParagraphContains(NSString *text, unichar character) {
+static BOOL OCMBashContains(NSString *text, unichar character) {
     for (NSUInteger index = 0; index < text.length; index++) {
         if ([text characterAtIndex:index] == character) return YES;
     }
@@ -89,9 +116,9 @@ static NSString *OCMBashRecordWrap(NSString *argument) {
 }
 
 static NSString *OCMBashQuoteArgument(NSString *argument, BOOL commandWord) {
-    BOOL hasSingle = OCMParagraphContains(argument, '\'');
-    BOOL hasDouble = OCMParagraphContains(argument, '"');
-    BOOL hasRecord = OCMParagraphContains(argument, 0x1e);
+    BOOL hasSingle = OCMBashContains(argument, '\'');
+    BOOL hasDouble = OCMBashContains(argument, '"');
+    BOOL hasRecord = OCMBashContains(argument, 0x1e);
     if (commandWord) {
         // The parser has a special case for a command line that starts with a double quote
         // (Vim), so the command word prefers single quotes and the record separator.
@@ -172,10 +199,6 @@ static void OCMBashArmCrashReporter(void) {
     }
 }
 
-// The last step a spawn reached, for the log: the fault above prints the frames, and
-// these marks say which spawn it was.
-#define OCMBashTrace(...) NSLog(@"[ocm-bash] " __VA_ARGS__)
-
 // MARK: - Streams and environment
 
 static FILE *OCMBashStreamForDescriptor(int32_t descriptor, const char *mode, const char *fallbackMode) {
@@ -203,6 +226,8 @@ static NSDictionary<NSString *, NSString *> *OCMBashParseEnvironment(NSArray<NSS
 // Makes environment[pid] exactly `wanted`: the fork copied the caller's table, so only the
 // difference is touched. When the table already matches (the common case for concurrent
 // pipeline stages of one shell state) nothing is reallocated while other commands read it.
+// The table is addressed by pid, never through the "current pid", which another command's
+// cleanup may move at any time.
 static void OCMBashApplyEnvironment(pid_t pid, NSDictionary<NSString *, NSString *> *wanted) {
     char **current = environmentVariables(pid);
     BOOL identical = YES;
@@ -224,14 +249,27 @@ static void OCMBashApplyEnvironment(pid_t pid, NSDictionary<NSString *, NSString
     }
     if (identical && present == wanted.count) return;
     for (NSString *name in names) {
-        if (wanted[name] == nil) ios_unsetenv(name.UTF8String);
+        if (wanted[name] == nil) ios_unsetenv_pid(name.UTF8String, pid);
     }
     for (NSString *name in wanted) {
-        ios_setenv(name.UTF8String, wanted[name].UTF8String, 1);
+        ios_setenv_pid(name.UTF8String, wanted[name].UTF8String, 1, pid);
     }
 }
 
 // MARK: - Process
+
+typedef struct {
+    pthread_t thread;
+    _Atomic(int) *done;
+} OCMBashJoinRequest;
+
+static void *OCMBashJoinMain(void *argument) {
+    OCMBashJoinRequest *request = (OCMBashJoinRequest *)argument;
+    pthread_join(request->thread, NULL);
+    atomic_store(request->done, 1);
+    free(request);
+    return NULL;
+}
 
 @implementation OCMBashSystemProcess {
     pid_t _processID;
@@ -245,6 +283,7 @@ static void OCMBashApplyEnvironment(pid_t pid, NSDictionary<NSString *, NSString
     BOOL _abandoned;
     int32_t _rawStatus;
     _Atomic(int) _stopSignal;
+    _Atomic(int) _joined;
     pthread_t _owner;
     // The command's thread when ios_system registered it as the session's "last thread":
     // ios_system leaves that one joinable ("will be joined later") instead of detaching it.
@@ -269,6 +308,7 @@ static void OCMBashApplyEnvironment(pid_t pid, NSDictionary<NSString *, NSString
         _owner = pthread_self();
         _thread = thread;
         atomic_store(&_stopSignal, 0);
+        atomic_store(&_joined, 0);
     }
     return self;
 }
@@ -318,6 +358,25 @@ static void OCMBashApplyEnvironment(pid_t pid, NSDictionary<NSString *, NSString
     [self requestStop:SIGKILL];
 }
 
+// Waits for the thread `thread` of a command that is being stopped: one cancellation, then
+// from kOCMBashKillEscalation on a SIGUSR1 every kOCMBashNudgeInterval (the EINTR ends a
+// wait that has no cancellation point), and `YES` once the grace period ran out.
+- (BOOL)stopThread:(pthread_t)thread since:(NSDate **)stopStarted nudgedAt:(NSDate **)nudgedAt {
+    if (*stopStarted == nil) {
+        *stopStarted = [NSDate date];
+        if ((intptr_t)thread > 0) pthread_cancel(thread);
+        return NO;
+    }
+    NSTimeInterval elapsed = -[*stopStarted timeIntervalSinceNow];
+    if (elapsed > kOCMBashKillEscalation && (intptr_t)thread > 0) {
+        if (*nudgedAt == nil || -[*nudgedAt timeIntervalSinceNow] >= kOCMBashNudgeInterval) {
+            pthread_kill(thread, SIGUSR1);
+            *nudgedAt = [NSDate date];
+        }
+    }
+    return elapsed > kOCMBashKillGrace;
+}
+
 - (int32_t)wait {
     [_lock lock];
     if (_finalized) {
@@ -328,32 +387,57 @@ static void OCMBashApplyEnvironment(pid_t pid, NSDictionary<NSString *, NSString
     [_lock unlock];
     OCMBashArmCrashReporter();
 
+    NSDate *startedAt = [NSDate date];
     NSDate *stopStarted = nil;
     NSDate *nudgedAt = nil;
     BOOL abandoned = NO;
+    BOOL lost = NO;
+    pthread_t thread = 0;
     for (;;) {
-        pthread_t thread = ios_getThreadId(_processID);
+        thread = ios_getThreadId(_processID);
         if ((intptr_t)thread == 0) break;
+        if ((intptr_t)thread == -1 && _thread != 0 && -[startedAt timeIntervalSinceNow] > kOCMBashStartGrace) {
+            // The command thread never registered in this pid: the cleanup of a command that
+            // ended while the fork was in progress moved the "current pid" under it, and the
+            // thread stored itself elsewhere. The thread itself is known, so it is waited
+            // for directly and the pid is given back afterwards.
+            lost = YES;
+            break;
+        }
         int stop = atomic_load(&_stopSignal);
-        if (stop != 0) {
-            if (stopStarted == nil) {
-                stopStarted = [NSDate date];
-                if ((intptr_t)thread > 0) pthread_cancel(thread);
-            } else {
-                NSTimeInterval elapsed = -[stopStarted timeIntervalSinceNow];
-                if (elapsed > kOCMBashKillEscalation && (intptr_t)thread > 0) {
-                    if (nudgedAt == nil || -[nudgedAt timeIntervalSinceNow] >= kOCMBashNudgeInterval) {
-                        pthread_kill(thread, SIGUSR1);
-                        nudgedAt = [NSDate date];
-                    }
-                }
-                if (elapsed > kOCMBashKillGrace) {
-                    abandoned = YES;
-                    break;
-                }
-            }
+        if (stop != 0 && [self stopThread:thread since:&stopStarted nudgedAt:&nudgedAt]) {
+            abandoned = YES;
+            break;
         }
         usleep(kOCMBashPollInterval);
+    }
+
+    if (lost) {
+        // Join on a helper thread, so a stop can still reach the command while it runs.
+        thread = _thread;
+        OCMBashJoinRequest *request = malloc(sizeof(OCMBashJoinRequest));
+        request->thread = thread;
+        request->done = &_joined;
+        pthread_t joiner;
+        pthread_create(&joiner, NULL, OCMBashJoinMain, request);
+        pthread_detach(joiner);
+        for (;;) {
+            if (atomic_load(&_joined)) break;
+            int stop = atomic_load(&_stopSignal);
+            if (stop != 0 && [self stopThread:thread since:&stopStarted nudgedAt:&nudgedAt]) {
+                abandoned = YES;
+                break;
+            }
+            usleep(kOCMBashPollInterval);
+        }
+        // The helper owns the join now; the thread is not ours to detach or join.
+        _thread = 0;
+        if (!abandoned) {
+            // No fork is in progress under the spawn lock, so the pid can be released.
+            [gBashSpawnLock lock];
+            ios_releaseThreadId(_processID);
+            [gBashSpawnLock unlock];
+        }
     }
 
     [_lock lock];
@@ -389,7 +473,6 @@ static void OCMBashApplyEnvironment(pid_t pid, NSDictionary<NSString *, NSString
         [gBashSpawnLock unlock];
     }
     int status = ios_getCommandStatus();
-    OCMBashTrace(@"wait pid %d: ended, status %d", _processID, status);
     int stop = atomic_load(&_stopSignal);
     int32_t raw = stop != 0 ? stop : (((int32_t)status & 0xFF) << 8);
 
@@ -422,7 +505,6 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
     if (argv.count == 0 || argv[0].length == 0) return nil;
     OCMBashSetup();
     OCMBashArmCrashReporter();
-    OCMBashTrace(@"spawn '%@' on thread %p", argv[0], (void *)pthread_self());
     NSString *commandLine = OCMBashCommandLine(argv);
     NSDictionary<NSString *, NSString *> *wanted = OCMBashParseEnvironment(environment);
     FILE *input = OCMBashStreamForDescriptor(standardInput, "rb", "rb");
@@ -437,21 +519,25 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
 
     // A command that was given up on may still be inside its cleanup; ios_fork would spin on
     // the cleanup counter without a bound.
-    OCMBashTrace(@"spawn '%@': streams ready, cleanup counter %d", argv[0], cleanup_counter);
     (void)OCMBashCleanupSettled();
     [gBashSpawnLock lock];
     uint32_t slot = atomic_fetch_add(&gBashSessionCounter, 2u);
     const void *session = (const void *)(uintptr_t)slot;
+    OCMBashEnterExistingDirectory(directory);
     ios_switchSession(session);
-    OCMBashTrace(@"spawn '%@': session %u selected", argv[0], slot);
     ios_IsMainThread(false);
-    if (directory.length > 0) {
-        ios_setDirectoryURL([NSURL fileURLWithPath:directory isDirectory:YES]);
+    pid_t pid = 0;
+    for (int attempt = 0; attempt < kOCMBashForkAttempts; attempt++) {
+        pid = ios_fork();
+        if (pid > 0 && ios_currentPid() == pid && (intptr_t)ios_getThreadId(pid) == -1) break;
+        // The cleanup of a command that ended while this fork was in progress moved the
+        // "current pid" under it (ios_system keeps one global and the cleanup writes it
+        // without a lock), and the fork reserved a slot it does not own. That slot is
+        // unusable: give the lock the fork left held back, and try again.
+        ios_storeThreadId(0);
+        pid = 0;
+        usleep(1000);
     }
-    OCMBashTrace(@"spawn '%@': directory set, forking", argv[0]);
-    pid_t pid = ios_fork();
-    OCMBashTrace(@"spawn '%@': forked pid %d, current pid %d, thread slot %ld", argv[0], pid,
-                 ios_currentPid(), (intptr_t)ios_getThreadId(pid));
     if (pid <= 0) {
         ios_closeSession(session);
         [gBashSpawnLock unlock];
@@ -460,8 +546,10 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
         fclose(error);
         return nil;
     }
+    if (directory.length > 0) {
+        ios_setDirectoryURL([NSURL fileURLWithPath:directory isDirectory:YES]);
+    }
     OCMBashApplyEnvironment(pid, wanted);
-    OCMBashTrace(@"spawn '%@': environment applied, current pid %d", argv[0], ios_currentPid());
     // The command's streams are its own thread-local ones; the session keeps the process
     // stdio as its streams on purpose. ios_isatty(fd) answers "terminal" exactly when a
     // command stream is the session's stream (fileno(thread_stdout) == fileno(session->stdout)):
@@ -475,10 +563,8 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
     // session had no thread yet (it is "the last thread", cleared by the command's cleanup).
     // Reading it right here, on the thread that has this session selected, names our thread.
     pthread_t previousLast = ios_getLastThreadId();
-    OCMBashTrace(@"spawn '%@': calling ios_system", argv[0]);
     int result = ios_system(commandLine.UTF8String ?: "");
     pthread_t last = ios_getLastThreadId();
-    OCMBashTrace(@"spawn '%@': ios_system returned %d, last thread %ld", argv[0], result, (intptr_t)last);
     pthread_t thread = (last != previousLast && (intptr_t)last > 0) ? last : 0;
     // Only this thread's thread-local pointers are cleared; the session keeps its streams.
     thread_stdin = NULL;
@@ -498,9 +584,9 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
         return nil;
     }
     return [[OCMBashSystemProcess alloc] initWithPid:pid
-                                             session:session
-                                               input:input
-                                              output:output
-                                               error:error
-                                              thread:thread];
+                                              session:session
+                                                input:input
+                                               output:output
+                                                error:error
+                                               thread:thread];
 }
