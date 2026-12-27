@@ -374,8 +374,12 @@ final class ShellTests: XCTestCase {
         XCTAssertTrue(result.output.hasPrefix("200") || result.output.hasPrefix("3"), result.output)
     }
 
-    /// `pip` is `python3 -m pip` under its own name.
+    /// `pip` is `python3 -m pip` under its own name. pip needs the select module; where the
+    /// binary modules do not load (the simulator test host) there is nothing to run.
     func testPipCommandRunsThePipModule() async throws {
+        try await PythonRuntime.warmUp(in: sandbox.url)
+        let probe = try await runPython("python3 -c \"import select\"", cwd: sandbox.url)
+        try XCTSkipIf(probe.code != ShellExitCode.ok, "the binary modules do not load here, and pip needs select: \(probe.text)")
         let result = try await runShell("pip --version", cwd: sandbox.path)
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
         XCTAssertTrue(result.output.contains("pip 26."), result.output)
