@@ -400,11 +400,15 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
         return nil;
     }
     OCMBashApplyEnvironment(pid, wanted);
-    // The session keeps these streams until the command ends: its cleanup reads them.
+    // The command's streams are its own thread-local ones; the session keeps the process
+    // stdio as its streams on purpose. ios_isatty(fd) answers "terminal" exactly when a
+    // command stream is the session's stream (fileno(thread_stdout) == fileno(session->stdout)):
+    // with the command streams installed in the session, `ls` printed in columns and
+    // gzip/bzip2 refused to read or write a "terminal". The shell is never interactive, so
+    // every command's stream must differ from the session's.
     thread_stdin = input;
     thread_stdout = output;
     thread_stderr = error;
-    ios_setStreams(input, output, error);
     // ios_system starts a non-main command on a thread and keeps it joinable when the
     // session had no thread yet (it is "the last thread", cleared by the command's cleanup).
     // Reading it right here, on the thread that has this session selected, names our thread.
