@@ -1,0 +1,438 @@
+From: tools/wasi
+Subject: uniq, tsort, shuf, split, csplit, dircolors: read a file operand without freopen()/dup2()
+
+These six programs turn a file operand into standard input: the three stdio
+users with freopen(file, "r", stdin), split and csplit with gnulib's
+fd_reopen() (open + dup2). Neither works on WASI preview 1 with the app's
+interpreter:
+
+  * wasi-libc's freopen() opens the file and then moves the descriptor onto
+    the stream's number with the WASI call fd_renumber. ios_system's wasm3
+    does not link that call: the first `uniq FILE`, `tsort FILE`, `shuf FILE`
+    or `dircolors FILE` dies with "Error: missing imported function
+    ('wasi_snapshot_preview1.fd_renumber')". Closing the old descriptor first
+    does not help: the fork's fd_close() answers success for 0/1/2 without
+    closing anything.
+  * dup/dup2 do not exist in wasi-libc ("Not supported"), so fd_reopen()
+    fails after it has opened the file: `split FILE` and `csplit FILE` exit
+    with "cannot open ... for reading: Not supported".
+
+So the named file is read through a stream (descriptor) of its own. Stdin is
+used as before when the operand is "-" or absent. The output operand forms
+(`uniq IN OUT`, `shuf -o OUT`, `ptx IN OUT`) keep freopen() on stdout and
+are not changed.
+
+--- a/src/uniq.c
++++ b/src/uniq.c
+@@ -365,12 +365,17 @@
+   struct linebuffer lb1, lb2;
+   struct linebuffer *thisline, *prevline;
+ 
+-  if (! (streq (infile, "-") || freopen (infile, "r", stdin)))
++  /* WASI (tools/wasi): wasi-libc's freopen() needs the WASI call
++     fd_renumber, which the wasm3 embedded in ios_system does not implement:
++     calling it is fatal ("missing imported function").  A named input file
++     gets a stream of its own instead of rebinding stdin. */
++  FILE *in_stream = stdin;
++  if (! streq (infile, "-") && ! (in_stream = fopen (infile, "r")))
+     error (EXIT_FAILURE, errno, "%s", quotef (infile));
+   if (! (streq (outfile, "-") || freopen (outfile, "w", stdout)))
+     error (EXIT_FAILURE, errno, "%s", quotef (outfile));
+ 
+-  fadvise (stdin, FADVISE_SEQUENTIAL);
++  fadvise (in_stream, FADVISE_SEQUENTIAL);
+ 
+   thisline = &lb1;
+   prevline = &lb2;
+@@ -399,8 +404,8 @@
+       idx_t prevlen;
+       bool first_group_printed = false;
+ 
+-      while (!feof (stdin)
+-             && readlinebuffer_delim (thisline, stdin, delimiter))
++      while (!feof (in_stream)
++             && readlinebuffer_delim (thisline, in_stream, delimiter))
+         {
+           idx_t thislen;
+           char *thisfield = find_field (thisline, &thislen);
+@@ -431,7 +436,7 @@
+     }
+   else
+     {
+-      if (!readlinebuffer_delim (prevline, stdin, delimiter))
++      if (!readlinebuffer_delim (prevline, in_stream, delimiter))
+         goto closefiles;
+ 
+       idx_t prevlen;
+@@ -439,11 +444,11 @@
+       intmax_t match_count = 0;
+       bool first_delimiter = true;
+ 
+-      while (!feof (stdin))
++      while (!feof (in_stream))
+         {
+-          if (!readlinebuffer_delim (thisline, stdin, delimiter))
++          if (!readlinebuffer_delim (thisline, in_stream, delimiter))
+             {
+-              if (ferror (stdin))
++              if (ferror (in_stream))
+                 goto closefiles;
+               break;
+             }
+@@ -490,7 +495,7 @@
+     }
+ 
+  closefiles:
+-  if (ferror (stdin) || fclose (stdin) != 0)
++  if (ferror (in_stream) || fclose (in_stream) != 0)
+     error (EXIT_FAILURE, errno, _("error reading %s"), quoteaf (infile));
+ 
+   /* stdout is handled via the atexit-invoked close_stdout function.  */
+--- a/src/tsort.c
++++ b/src/tsort.c
+@@ -437,20 +437,25 @@
+   /* Initialize the head of the tree holding the strings we're sorting.  */
+   struct item *root = new_item (NULL);
+ 
+-  if (!is_stdin && ! freopen (file, "r", stdin))
++  /* WASI (tools/wasi): wasi-libc's freopen() needs the WASI call
++     fd_renumber, which the wasm3 embedded in ios_system does not implement:
++     calling it is fatal ("missing imported function").  A named input file
++     gets a stream of its own instead of rebinding stdin. */
++  FILE *in_stream = stdin;
++  if (!is_stdin && ! (in_stream = fopen (file, "r")))
+     error (EXIT_FAILURE, errno, "%s", quotef (file));
+ 
+-  fadvise (stdin, FADVISE_SEQUENTIAL);
++  fadvise (in_stream, FADVISE_SEQUENTIAL);
+ 
+   init_tokenbuffer (&tokenbuffer);
+ 
+   while (true)
+     {
+       /* T2. Next Relation.  */
+-      size_t len = readtoken (stdin, DELIM, sizeof (DELIM) - 1, &tokenbuffer);
++      size_t len = readtoken (in_stream, DELIM, sizeof (DELIM) - 1, &tokenbuffer);
+       if (len == (size_t) -1)
+         {
+-          if (ferror (stdin))
++          if (ferror (in_stream))
+             error (EXIT_FAILURE, errno, _("%s: read error"), quotef (file));
+           break;
+         }
+@@ -520,7 +525,7 @@
+         }
+     }
+ 
+-  if (fclose (stdin) != 0)
++  if (fclose (in_stream) != 0)
+     error (EXIT_FAILURE, errno, "%s",
+            is_stdin ? _("standard input") : quotef (file));
+ 
+--- a/src/shuf.c
++++ b/src/shuf.c
+@@ -148,6 +148,10 @@
+   return p + 1;
+ }
+ 
++/* The stream the lines are read from: stdin, or the input file
++   operand (WASI, tools/wasi: see main).  */
++static FILE *input_stream;
++
+ /* Return the size of the input if possible or OFF_T_MAX if not.  */
+ 
+ static off_t
+@@ -156,14 +160,14 @@
+   off_t file_size;
+ 
+   struct stat stat_buf;
+-  if (fstat (STDIN_FILENO, &stat_buf) != 0)
++  if (fstat (fileno (input_stream), &stat_buf) != 0)
+     return OFF_T_MAX;
+   if (usable_st_size (&stat_buf))
+     file_size = stat_buf.st_size;
+   else
+     return OFF_T_MAX;
+ 
+-  off_t input_offset = lseek (STDIN_FILENO, 0, SEEK_CUR);
++  off_t input_offset = lseek (fileno (input_stream), 0, SEEK_CUR);
+   if (input_offset < 0)
+     return OFF_T_MAX;
+ 
+@@ -516,6 +520,7 @@
+     }
+ 
+   /* Prepare input.  */
++  input_stream = stdin;
+   if (head_lines == 0)
+     {
+       n_lines = 0;
+@@ -534,18 +539,22 @@
+     }
+   else
+     {
+-      /* If an input file is specified, re-open it as stdin.  */
++      /* If an input file is specified, read it.  WASI (tools/wasi):
++         wasi-libc's freopen() needs the WASI call fd_renumber, which the
++         wasm3 embedded in ios_system does not implement: calling it is
++         fatal ("missing imported function").  A named input file gets a
++         stream of its own instead of rebinding stdin.  */
+       if (n_operands == 1
+           && ! (streq (operand[0], "-")
+-                || freopen (operand[0], "r", stdin)))
++                || (input_stream = fopen (operand[0], "r"))))
+         error (EXIT_FAILURE, errno, "%s", quotef (operand[0]));
+ 
+-      fadvise (stdin, FADVISE_SEQUENTIAL);
++      fadvise (input_stream, FADVISE_SEQUENTIAL);
+ 
+       if (repeat || head_lines == MIN (IDX_MAX, SIZE_MAX)
+           || input_size () <= RESERVOIR_MIN_INPUT)
+         {
+-          n_lines = read_input (stdin, eolbyte, &input_lines);
++          n_lines = read_input (input_stream, eolbyte, &input_lines);
+           line = input_lines;
+         }
+       else
+@@ -571,7 +580,7 @@
+     {
+       /* Instead of reading the entire file into 'line',
+          use reservoir-sampling to store just AHEAD_LINES random lines.  */
+-      n_lines = read_input_reservoir_sampling (stdin, eolbyte, ahead_lines,
++      n_lines = read_input_reservoir_sampling (input_stream, eolbyte, ahead_lines,
+                                                randint_source, &reservoir);
+       ahead_lines = n_lines;
+     }
+@@ -579,7 +588,8 @@
+   /* Close stdin now, rather than earlier, so that randint_all_new
+      doesn't have to worry about opening something other than
+      stdin.  */
+-  if (! (head_lines == 0 || echo || input_range || fclose (stdin) == 0))
++  if (! (head_lines == 0 || echo || input_range
++          || fclose (input_stream) == 0))
+     error (EXIT_FAILURE, errno, _("read error"));
+ 
+   if (!repeat)
+--- a/src/split.c
++++ b/src/split.c
+@@ -52,6 +52,10 @@
+ #define AUTHORS \
+   proper_name_lite ("Torbjorn Granlund", "Torbj\303\266rn Granlund"), \
+   proper_name ("Richard M. Stallman")
++
++/* The descriptor the input is read from: stdin, or the input file
++   operand (WASI, tools/wasi: see main).  */
++static int input_desc = STDIN_FILENO;
+ 
+ /* Shell command to filter through, instead of creating files.  */
+ static char const *filter_command;
+@@ -749,13 +753,13 @@
+              case the lseek is not needed and TO_WRITE refers to the
+              next chunk.  */
+           if (! filter_ok && ! new_file_flag
+-              && 0 <= lseek (STDIN_FILENO, to_write, SEEK_CUR))
++              && 0 <= lseek (input_desc, to_write, SEEK_CUR))
+             {
+               to_write = n_bytes + (opened < rem_bytes);
+               new_file_flag = true;
+             }
+ 
+-          n_read = read (STDIN_FILENO, buf, bufsize);
++          n_read = read (input_desc, buf, bufsize);
+           if (n_read < 0)
+             error (EXIT_FAILURE, errno, "%s", quotef (infile));
+           eof = n_read == 0;
+@@ -813,7 +817,7 @@
+ 
+   do
+     {
+-      n_read = read (STDIN_FILENO, buf, bufsize);
++      n_read = read (input_desc, buf, bufsize);
+       if (n_read < 0)
+         error (EXIT_FAILURE, errno, "%s", quotef (infile));
+       bp = bp_out = buf;
+@@ -862,7 +866,7 @@
+ 
+   do
+     {
+-      n_read = read (STDIN_FILENO, buf, bufsize);
++      n_read = read (input_desc, buf, bufsize);
+       if (n_read < 0)
+         error (EXIT_FAILURE, errno, "%s", quotef (infile));
+       idx_t n_left = n_read;
+@@ -982,7 +986,7 @@
+       else
+         {
+           if (initial_read < start
+-              && lseek (STDIN_FILENO, start - initial_read, SEEK_CUR) < 0)
++              && lseek (input_desc, start - initial_read, SEEK_CUR) < 0)
+             error (EXIT_FAILURE, errno, "%s", quotef (infile));
+           initial_read = -1;
+         }
+@@ -1002,7 +1006,7 @@
+         }
+       else
+         {
+-          n_read = read (STDIN_FILENO, buf,
++          n_read = read (input_desc, buf,
+                          MIN (bufsize, file_size - n_written));
+           if (n_read < 0)
+             error (EXIT_FAILURE, errno, "%s", quotef (infile));
+@@ -1102,7 +1106,7 @@
+   else
+     {
+       if (initial_read < start
+-          && lseek (STDIN_FILENO, start - initial_read, SEEK_CUR) < 0)
++          && lseek (input_desc, start - initial_read, SEEK_CUR) < 0)
+         error (EXIT_FAILURE, errno, "%s", quotef (infile));
+       initial_read = -1;
+     }
+@@ -1117,7 +1121,7 @@
+         }
+       else
+         {
+-          n_read = read (STDIN_FILENO, buf, bufsize);
++          n_read = read (input_desc, buf, bufsize);
+           if (n_read < 0)
+             error (EXIT_FAILURE, errno, "%s", quotef (infile));
+         }
+@@ -1287,7 +1291,7 @@
+   while (true)
+     {
+       char *bp = buf, *eob;
+-      ssize_t n_read = read (STDIN_FILENO, buf, bufsize);
++      ssize_t n_read = read (input_desc, buf, bufsize);
+       if (n_read < 0)
+         error (EXIT_FAILURE, errno, "%s", quotef (infile));
+       else if (n_read == 0)
+@@ -1711,20 +1715,23 @@
+     }
+ 
+   /* Open the input file.  */
++  /* WASI (tools/wasi): fd_reopen() moves the new descriptor onto
++     stdin's number with dup2(), which wasi-libc does not have ("Not
++     supported"); read from the opened descriptor instead. */
+   if (! streq (infile, "-")
+-      && fd_reopen (STDIN_FILENO, infile, O_RDONLY, 0) < 0)
++      && (input_desc = open (infile, O_RDONLY)) < 0)
+     error (EXIT_FAILURE, errno, _("cannot open %s for reading"),
+            quoteaf (infile));
+ 
+   /* Binary I/O is safer when byte counts are used.  */
+-  xset_binary_mode (STDIN_FILENO, O_BINARY);
++  xset_binary_mode (input_desc, O_BINARY);
+ 
+   /* Advise the kernel of our access pattern.  */
+-  fdadvise (STDIN_FILENO, 0, 0, FADVISE_SEQUENTIAL);
++  fdadvise (input_desc, 0, 0, FADVISE_SEQUENTIAL);
+ 
+   /* Get the optimal block size of input device and make a buffer.  */
+ 
+-  if (fstat (STDIN_FILENO, &in_stat_buf) != 0)
++  if (fstat (input_desc, &in_stat_buf) != 0)
+     error (EXIT_FAILURE, errno, "%s", quotef (infile));
+ 
+   if (in_blk_size == 0)
+@@ -1739,7 +1746,7 @@
+ 
+   if (split_type == type_chunk_bytes || split_type == type_chunk_lines)
+     {
+-      file_size = input_file_size (STDIN_FILENO, &in_stat_buf,
++      file_size = input_file_size (input_desc, &in_stat_buf,
+                                    buf, in_blk_size);
+       if (file_size < 0)
+         error (EXIT_FAILURE, errno, _("%s: cannot determine file size"),
+@@ -1794,7 +1801,7 @@
+       affirm (false);
+     }
+ 
+-  if (close (STDIN_FILENO) != 0)
++  if (close (input_desc) != 0)
+     error (EXIT_FAILURE, errno, "%s", quotef (infile));
+   closeout (NULL, output_desc, filter_pid, outfile);
+ 
+--- a/src/csplit.c
++++ b/src/csplit.c
+@@ -45,6 +45,10 @@
+ 
+ /* The default prefix for output file names. */
+ #define DEFAULT_PREFIX	"xx"
++
++/* The descriptor the input is read from: stdin, or the input file
++   operand (WASI, tools/wasi: see set_input_file).  */
++static int input_desc = STDIN_FILENO;
+ 
+ /* A compiled pattern arg. */
+ struct control
+@@ -262,7 +266,7 @@
+   if (max_n_bytes == 0)
+     return 0;
+ 
+-  ptrdiff_t bytes_read = safe_read (STDIN_FILENO, dest, max_n_bytes);
++  ptrdiff_t bytes_read = safe_read (input_desc, dest, max_n_bytes);
+ 
+   if (bytes_read == 0)
+     have_read_eof = true;
+@@ -615,12 +619,15 @@
+   return find_line (current_line + 1) == NULL;
+ }
+ 
+-/* Open NAME as standard input.  */
++/* Open NAME as the input.  */
+ 
+ static void
+ set_input_file (char const *name)
+ {
+-  if (! streq (name, "-") && fd_reopen (STDIN_FILENO, name, O_RDONLY, 0) < 0)
++  /* WASI (tools/wasi): fd_reopen() moves the new descriptor onto
++     stdin's number with dup2(), which wasi-libc does not have ("Not
++     supported"); read from the opened descriptor instead. */
++  if (! streq (name, "-") && (input_desc = open (name, O_RDONLY)) < 0)
+     error (EXIT_FAILURE, errno, _("cannot open %s for reading"),
+            quoteaf (name));
+ }
+@@ -1406,7 +1413,7 @@
+ 
+   char const *fname = argv[optind++];
+   set_input_file (fname);
+-  if (fstat (STDIN_FILENO, &in_stat_buf) != 0)
++  if (fstat (input_desc, &in_stat_buf) != 0)
+     error (EXIT_FAILURE, errno, "%s", quotef (fname));
+ 
+   parse_patterns (argc, optind, argv);
+@@ -1435,7 +1442,7 @@
+ 
+   split_file ();
+ 
+-  if (close (STDIN_FILENO) != 0)
++  if (close (input_desc) != 0)
+     {
+       error (0, errno, _("read error"));
+       cleanup_fatal ();
+--- a/src/dircolors.c
++++ b/src/dircolors.c
+@@ -455,15 +455,20 @@
+ {
+   bool ok;
+ 
+-  if (! streq (filename, "-") && freopen (filename, "r", stdin) == NULL)
++  /* WASI (tools/wasi): wasi-libc's freopen() needs the WASI call
++     fd_renumber, which the wasm3 embedded in ios_system does not implement:
++     calling it is fatal ("missing imported function").  A named input file
++     gets a stream of its own instead of rebinding stdin. */
++  FILE *in_stream = stdin;
++  if (! streq (filename, "-") && (in_stream = fopen (filename, "r")) == NULL)
+     {
+       error (0, errno, "%s", quotef (filename));
+       return false;
+     }
+ 
+-  ok = dc_parse_stream (stdin, filename);
+-
+-  if (fclose (stdin) != 0)
++  ok = dc_parse_stream (in_stream, filename);
++
++  if (fclose (in_stream) != 0)
+     {
+       error (0, errno, "%s", quotef (filename));
+       return false;

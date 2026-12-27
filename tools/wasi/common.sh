@@ -73,24 +73,33 @@ prepare_src() {
     echo "$src"
 }
 
-# apply_patches <tool> <srcdir>: each patch carries a comment explaining why
+# apply_patches <tool> <srcdir>: each patch carries a comment explaining why.
+# One stamp per patch (<srcdir>/.ocm-patches-applied/<patch>), so that a patch
+# added later is applied to a tree that was unpacked and patched before. A
+# patch edited after it was applied is not re-applied: delete its stamp (or
+# the build tree) for that.
 apply_patches() {
-    local tool="$1" src="$2" d p stamp
+    local tool="$1" src="$2" d p stampdir base
     d="$WASI_ROOT/patches/$tool"
-    stamp="$src/.ocm-patches-applied"
+    stampdir="$src/.ocm-patches-applied"
     [ -d "$d" ] || return 0
-    [ -f "$stamp" ] && return 0
+    # the first version kept one stamp file for the whole directory
+    if [ -f "$stampdir" ]; then rm -f "$stampdir"; fi
+    mkdir -p "$stampdir"
     for p in "$d"/*.patch; do
         [ -e "$p" ] || continue
+        base="$(basename "$p")"
+        [ -f "$stampdir/$base" ] && continue
         if patch -l -d "$src" -R -p1 --batch --dry-run -s -f < "$p" >/dev/null 2>&1; then
-            log "patches/$tool/$(basename "$p") already applied"
+            log "patches/$tool/$base already applied"
+            touch "$stampdir/$base"
             continue
         fi
-        log "applying patches/$tool/$(basename "$p")"
+        log "applying patches/$tool/$base"
         patch -l -d "$src" -p1 --batch --no-backup-if-mismatch < "$p" >&2 \
-            || die "patch $(basename "$p") failed"
+            || die "patch $base failed"
+        touch "$stampdir/$base"
     done
-    touch "$stamp"
 }
 
 # Use wasi-sdk's config.sub/config.guess (newer than most tarballs', and they
@@ -139,10 +148,14 @@ export_wasm() {
     mv -f "$tmp" "$OUT_DIR/$name.wasm3"
     size=$(stat -c %s "$OUT_DIR/$name.wasm3")
     sha=$(sha256sum "$OUT_DIR/$name.wasm3" | cut -d' ' -f1)
-    # one line per module: replace the previous record of a rebuilt module
+    # one line per module: replace the previous record of a rebuilt module.
+    # Exact match on the file name: "[.wasm3" must not be read as a regex.
     if [ -f "$LOG_DIR/artifacts.tsv" ]; then
-        grep -v -P "^[^\t]+\t${name//./\\.}\.wasm3\t" "$LOG_DIR/artifacts.tsv" > "$LOG_DIR/artifacts.tsv.new" || true
-        mv -f "$LOG_DIR/artifacts.tsv.new" "$LOG_DIR/artifacts.tsv"
+        if awk -F'\t' -v n="$name.wasm3" '$2 != n' "$LOG_DIR/artifacts.tsv" > "$LOG_DIR/artifacts.tsv.new"; then
+            mv -f "$LOG_DIR/artifacts.tsv.new" "$LOG_DIR/artifacts.tsv"
+        else
+            rm -f "$LOG_DIR/artifacts.tsv.new"
+        fi
     fi
     printf '%s\t%s\t%s\t%s\n' "$tool" "$name.wasm3" "$size" "$sha" >> "$LOG_DIR/artifacts.tsv"
     log "exported $name.wasm3 ($size bytes)"
@@ -209,6 +222,24 @@ gnu_autotools_build() {
         extra_objs="$extra_objs $PWD/$d/ocm-getlocalename.o"
     done
     make -j"$JOBS" ${extra_objs:+LIBS="$LDLIBS $extra_objs"}
+    # the LIBS value of this build, for gnu_relink
+    GNU_LINK_LIBS="$LDLIBS $extra_objs"
+}
+
+# gnu_relink <library> <program>...: link the named programs of the last
+# gnu_autotools_build again, with <library> appended to LIBS (run it in that
+# build tree: `cd` back into it first). wasi-libc splits a few optional
+# pieces into archives of their own, and an archive is linked only where it
+# is named: the 17 KB of long-double printf/scanf code does not belong in
+# every module, only in the programs that format or parse a long double.
+# The program is removed first: make does not notice a changed LIBS by itself.
+gnu_relink() {
+    local lib="$1" prog
+    shift
+    for prog in "$@"; do
+        rm -f "$prog"
+        make "$prog" LIBS="$GNU_LINK_LIBS $lib" || die "relink $prog with $lib"
+    done
 }
 
 # gnu_export <tool> <path-in-build-tree> <outname>...: install each

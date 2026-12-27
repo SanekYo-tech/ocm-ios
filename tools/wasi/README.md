@@ -6,8 +6,9 @@ app can run through the wasm3 interpreter embedded in its vendored ios_system
 preview-1 "command" modules: a file named `<command>.wasm3` on ios_system's
 `PATH` is run as `<command>`.
 
-Everything is built and tested in Docker (image `ocm-wasi`). Nothing in the
-repository outside `tools/wasi/` is touched.
+Everything is built and tested in Docker (image `ocm-wasi`); the build and the
+tests touch nothing in the repository outside `tools/wasi/`, only
+`bundle_manifest.py` writes `Resources/wasm/MANIFEST.json`.
 
 ```
 tools/wasi/
@@ -24,12 +25,29 @@ tools/wasi/
                         ocmwasi_*.c + include/ headers in front of wasi-libc's
   docker/               sources to build the app's exact wasm3 natively (wasm3-ios)
   test/run_tests.py     smoke tests under wasm3-ios, wasm3 (master) and wasmtime
+  test/measure.py       timings (sort on 50 MB, compression, latency)
   make_manifest.py      writes MANIFEST.md / MANIFEST.json into the output directory
+  bundle_manifest.py    derives Resources/wasm/MANIFEST.json (the embedded subset)
+                        from that build manifest and checks every bundled file
 ```
 
 Outputs go to `%LOCALAPPDATA%\Temp\opencode\wasi\out\` (bind-mounted as `/out`):
 one `<name>.wasm3` per command, `busybox.wasm3`, `MANIFEST.md`, `MANIFEST.json`.
 Logs go to `...\wasi\logs\`.
+
+What the app embeds is a subset of the modules: the ones whose smoke tests pass
+on the app's interpreter (`wasm3-ios`) and that either have no native counterpart
+in ios_system or are deliberately preferred over it. The subset lives in
+`Resources/wasm/` with its own `MANIFEST.json`; `bundle_manifest.py` writes it:
+
+```powershell
+python ocm-ios\tools\wasi\bundle_manifest.py           # after build.ps1 -Test
+python ocm-ios\tools\wasi\bundle_manifest.py --check   # bundle == build manifest
+```
+
+Every `.wasm3` in `Resources/wasm` must be listed there (the unit tests
+enumerate the embedded tools from it) and byte-identical to the build; a module
+whose status is `broken` must not be bundled.
 
 ## Rebuild
 
@@ -57,25 +75,39 @@ Overrides: `-Jobs N` (parallel make jobs, default 12), `-OutDir`, `-LogDir`,
 and for the scripts themselves `OCM_OPT=-O2`, `OCM_STACK_SIZE`,
 `OCM_MAX_MEMORY`, `OCM_INITIAL_MEMORY` (see `env.sh`).
 
+Builds are incremental: sources and build trees are kept in the cache volume,
+`make` only rebuilds what changed, and `apply_patches` stamps every patch
+separately, so a patch added later is applied to a tree that was unpacked
+before. `-TestOnly` runs the tests and writes the manifest without building
+(the modules must already be in the output directory).
+
 ## Test one binary
 
-Inside the container (`docker run --rm -it ocm-wasi` on a terminal, or
-`docker run --rm ocm-wasi sh -c ...`), with the outputs mounted at `/out`:
+Inside the container (`docker run --rm ocm-wasi sh -c ...`), with the outputs
+mounted at `/out`. Start the module from a scratch directory that plays the
+app's process directory `/`, with `PWD=/` - that is the layout on the device,
+and every path the module builds from `PWD` is resolved against the scratch
+directory. (A host path in `PWD` "works" only for the calls that ios_system's
+wasm3 retries with a leading `/`: `rename`, `utime` and friends then look
+under `scratch/<scratch>`.)
 
 ```sh
-# the app's interpreter, exactly as ios_system invokes it (cwd plays the iOS app's "/")
-mkdir -p /tmp/sb && cd /tmp/sb && wasm3-ios /out/grep.wasm3 -c foo /etc/hosts
+# the app's interpreter, exactly as ios_system invokes it
+mkdir -p /tmp/sb && cd /tmp/sb && PWD=/ wasm3-ios /out/grep.wasm3 -c foo /etc/hosts
 # upstream wasm3 (master) and wasmtime for comparison
-wasm3 --stack-size 1048576 /out/grep.wasm3 -c foo /etc/hosts
-wasmtime --dir /etc::/etc /out/grep.wasm3 -c foo /etc/hosts
+PWD=/ wasm3 --stack-size 1048576 /out/grep.wasm3 -c foo /etc/hosts
+PWD=/ wasmtime --dir /tmp/sb::/ /out/grep.wasm3 -c foo /etc/hosts
 # busybox applets: by name, or through a copy/symlink named <applet>.wasm3
-wasm3-ios /out/busybox.wasm3 sort file
-cp /out/busybox.wasm3 ./ls.wasm3 && wasm3-ios ./ls.wasm3 -l
+PWD=/ wasm3-ios /out/busybox.wasm3 sort file
+cp /out/busybox.wasm3 ./ls.wasm3 && PWD=/ wasm3-ios ./ls.wasm3 -l
 ```
 
 `python3 /wasi/test/run_tests.py` runs the whole smoke-test set under the
-three engines and writes `/logs/results.json`; `python3 /wasi/make_manifest.py`
-turns it into the manifest.
+three engines and writes `/logs/results.json` (`--filter <regex>` for a
+subset, `--engines wasm3-ios` for one); `python3 /wasi/make_manifest.py`
+turns it into the manifest. The status of a module is decided on `wasm3-ios`:
+every `core` test must pass for `works`; `info` tests may fail for
+`works with notes`.
 
 ## Toolchain
 
@@ -124,6 +156,13 @@ Image: `ocm-wasi`, 1.9 GB (`ubuntu:24.04` + wasi-sdk + wasmtime + build tools).
 * `-mexec-model=command` is the only execution model of the `wasm32-wasip1`
   triple (a module exporting `_start` that runs `main` and exits - what wasm3
   and ios_system look for); wasi-sdk 34's clang no longer accepts the flag.
+* `-lc-printscan-long-double` for `seq`, `printf`, `sort`, `od`, `numfmt` and
+  `getlimits` only (`gnu_relink` in `common.sh`): wasi-libc keeps the
+  long-double printf/scanf code in an archive of its own, 17 KB per module.
+  Without it the first `%e`/`%f`/`%g` of `printf`, every non-integer `seq`
+  (`seq 1 0.5 2`, `-s`, `-f`, `-w`), `sort -g` and `od -t fL` prints
+  "Support for formatting long double values is currently disabled" and traps
+  ("unreachable executed").
 
 ## Compatibility layer (`shim/`)
 
@@ -150,10 +189,18 @@ member per group, so a program only gets the groups it references:
 | completion headers in `include/` | `<signal.h>`, `<unistd.h>`, `<sys/stat.h>`, `<sys/wait.h>`, `<stdlib.h>`, `<stdio.h>`, `<time.h>`, `<sys/socket.h>`, `<sys/ioctl.h>`, `<sched.h>`, `<sys/sysinfo.h>`, `<pwd.h>`, `<grp.h>`, `<paths.h>`, `<sys/sysmacros.h>`, `<sys/statfs.h>`, `<utmp.h>`, `<utmpx.h>`, `<sys/prctl.h>`, `<sys/sendfile.h>`: `include_next` of wasi-libc's header plus the declarations/constants it lacks. |
 | `gnulib_getlocalename.c` | compiled inside each GNU package: replaces gnulib's `getlocalename_l-unsafe.c`, which has no WASI port ("Please port gnulib ... to your platform!"). Only the C/POSIX locale exists. |
 
-Patches, one per tool, each with a comment: busybox (`.wasm3` suffix), openssl
-(`speed -multi` needs fork), xz (`mythread_sigmask` under WASI), and grep,
-patch, tar, findutils (gnulib's four-argument `opendirat()` renamed, because
-wasi-libc declares a two-argument `opendirat()`).
+Patches, one per tool, each with a comment: busybox (`.wasm3` suffix; no Unix
+sockets), openssl (`speed -multi` needs fork), xz (`mythread_sigmask` and the
+self-pipe under WASI), grep, patch, tar, findutils and coreutils (gnulib's
+four-argument `opendirat()` renamed, because wasi-libc declares a two-argument
+`opendirat()`), and the ones that make a module usable with ios_system's wasm3:
+
+| patch | why |
+|---|---|
+| `coreutils/0002` | `uniq`, `tsort`, `shuf`, `split`, `csplit`, `dircolors` read a file operand through a stream (descriptor) of their own instead of `freopen()`/`fd_reopen()`: both renumber descriptors, which neither wasi-libc (`dup2` is ENOTSUP) nor the app's wasm3 (no `fd_renumber`) can do. Before: `uniq FILE` died with "missing imported function", `split FILE` with "cannot open ...: Not supported". |
+| `gzip/0001` | `copy_stat()`: ENOSYS from `chmod`/`utime` is not a warning; the warning turned every in-place `gzip FILE` into exit status 2 although the archive was complete. |
+| `bzip2/0001` | the same for bzip2, where the "I/O error" even deleted the finished archive: every in-place `bzip2 FILE` destroyed its own output. |
+| `patch/0002` | `set_file_attributes()`: ENOSYS from `chmod` is not fatal ("Failed to set the permissions of file f.oXXXXXX", exit 2, target unchanged). |
 
 ## How ios_system runs a `.wasm3` file (from the sources, ios_system 3.0.6/3.0.7)
 
@@ -181,24 +228,41 @@ The WASI layer of the fork:
   per-thread streams ios_system sets up for the command. `echo hi | grep.wasm3 hi`
   and redirections therefore behave like for native commands. `isatty` is
   false for all of them unless ios_system's own tty is attached; there is no
-  `ioctl`, no window size, no colour.
+  `ioctl`, no window size, no colour. `fd_close` on 0/1/2 answers success and
+  closes nothing, and there is no `fd_renumber`: nothing can rebind stdin or
+  stdout to another file (wasi-libc's `freopen()` dies with "missing imported
+  function"), and `dup`/`dup2` do not exist in wasi-libc. A program that
+  reads a file operand must open it on a descriptor of its own.
 * **environment**: `environ_get` returns `environmentVariables(ios_currentPid())`,
   the session's environment as maintained by `ios_setenv`/`setenv`. `PATH`,
   `HOME`, `LANG`, `PWD` ... are visible; `export VAR=x cmd` works.
 * **files**: two preopens, `/` and `./`, both opened relative to the **process
   working directory** (on iOS the app's cwd is `/`). `path_open` calls
   `open(path)` relative to that cwd and retries with a leading `/` if the
-  first attempt fails; other path calls do the same. Absolute paths into the
-  app's sandbox work; `TMPDIR` is not mapped. Paths are limited to **511
-  bytes** (`path_len >= 512` → EINVAL).
-* **working directory**: wasi-libc starts at `/` and knows nothing about the
-  shell's `cd`. The shim's constructor does `chdir(getenv("PWD"))` before
+  first attempt fails; `stat` does the same. `rename`, `utime`, `unlink`,
+  `mkdir` and the rest do **not** retry: they resolve the relative path
+  against the preopen's host descriptor. Absolute paths into the app's
+  sandbox work because the process directory is `/`; `TMPDIR` is not mapped.
+  Paths are limited to **511 bytes** (`path_len >= 512` -> EINVAL).
+* **directory descriptors are ignored**: `path_open`, `path_filestat_get`,
+  `path_readlink`, ... get the descriptor of the preopen and never look at
+  the `dirfd` a program passed to `openat()`/`fstatat()` (wasi-libc hands it
+  through unchanged). Everything that walks a tree through directory
+  descriptors resolves its paths against the process directory instead:
+  `tar -C DIR` ("f: Cannot stat"), GNU `grep -r` and `find` ("(null): DIR:
+  Invalid argument") do not work on the device for that reason.
+* **working directory**: wasi-libc starts at `/` and knows nothing about
+  the shell's `cd`. The shim's constructor does `chdir(getenv("PWD"))` before
   `main`, so relative paths resolve against the session's directory as long as
   the shell exports `PWD` (ios_system already answers `getenv("PWD")` with the
-  session's current directory for native commands).
+  session's current directory for native commands). wasi-libc keeps that
+  directory itself (`chdir()` rewrites its own cwd string); in the app `PWD`
+  is a real path below `/`, in the tests the sandbox plays `/` and `PWD` is
+  `/` or a path below it.
 * **not implemented** (missing imports, a call aborts with `Error: missing
   imported function`): `poll_oneoff` (wrapped by the shim), `proc_raise`,
-  `sched_yield`, `sock_*`. Implemented: `fd_read/write/seek/pread/pwrite/
+  `sched_yield`, `sock_*`, `fd_renumber` (wasi-libc's `freopen()` needs it).
+  Implemented: `fd_read/write/seek/pread/pwrite/
   close/tell/fdstat_get/filestat_get/filestat_set_size/filestat_set_times/
   readdir/sync/datasync/advise/allocate`, `path_open/filestat_get/
   filestat_set_times/create_directory/remove_directory/unlink_file/rename/
@@ -218,29 +282,35 @@ i.e. **the fork inside ios_system is more complete than upstream master**, and
 
 ## Wiring the modules into the app
 
-1. **Ship the files.** Put the `.wasm3` files in a folder of the app bundle,
-   e.g. `Resources/wasm-bin/` (add it as a folder reference in
-   `project.yml`/Xcode so the files are copied as-is). The bundle strips the
-   executable bit, which ios_system explicitly tolerates for files inside the
-   bundle. Suggested minimum set: `busybox.wasm3` (about 0.5 MiB, hundreds of
-   applets, see MANIFEST.md) plus the GNU tools whose behaviour matters
-   (`grep`, `sed`, `gawk`, `diff`, `tar`, `gzip`, `xz`, `patch`, `openssl`).
-   The GNU coreutils alone are ~100 modules; ship them only if size permits.
-   Apple may compress/bundle resources; keep the `.wasm3` extension.
+1. **Ship the files.** The app bundles a subset of the modules in
+   `Resources/wasm/` (a folder reference in `project.yml`, so the files are
+   copied as-is; the bundle strips the executable bit, which ios_system
+   explicitly tolerates for files inside the bundle). `bundle_manifest.py`
+   writes `Resources/wasm/MANIFEST.json` from the build manifest and checks
+   every bundled file against it. The rule for the subset: the module passes
+   its smoke tests on `wasm3-ios` and either has no native counterpart in
+   ios_system (`bzip2`, `cmp`, `printf`, `seq`, `yes`, `patch`, `zip`,
+   `unzip`, the checksum and text utilities) or is deliberately preferred
+   (`gzip` is the GNU version; `gunzip`/`zcat` stay native).
+   Not bundled: everything that needs a child process (`xargs`, `sdiff`,
+   `timeout`, `stdbuf`, `find`), `tar` and `grep` (the native bsdtar and BSD
+   grep do more on the device: `-z`, `-r --include`), `busybox`, `openssl`
+   (2.6 MB), and the coreutils that ios_system has natively (`cat`, `ls`,
+   `head`, `sort`, `stat`, `touch`, ...). Apple may compress/bundle resources;
+   keep the `.wasm3` extension.
 
 2. **Put the folder on ios_system's PATH.** ios_system searches `$PATH`
-   (`getenv("PATH")`) for `name`, `name.wasm3`, `name.wasm`, and builds its
-   search path from the app dir (`$APPDIR/bin`, `$APPDIR/Library/bin`),
-   `~/Library/bin` and `~/Documents/bin`. The app sets it with
-   `ios_setenv("PATH", ...)` in `Sources\ShellShim.m` - that file is not
-   touched here. Add the bundle folder (absolute: `[NSBundle mainBundle]
-   resourcePath` + `/wasm-bin`) in front of the existing value, once, at
-   initialisation (the same place the current PATH is built). Directories
-   inside the bundle come first so the wasm versions win over any
-   `~/Documents/bin` copies a user may install later with a-Shell's `pkg`.
+   (`getenv("PATH")`) for `name`, `name.wasm3` and `name.wasm` *before* it looks
+   into its own command list, so an embedded `name.wasm3` replaces a native
+   command of that name wherever the folder stands in `PATH`. The app sets
+   `<root>/bin:/usr/local/bin:/usr/bin:/bin:<bundle>/wasm` once, in
+   `OCMShellInit` (`Sources/ShellShim.m`), and lists the folder's modules as
+   runnable commands (`OCMShellAvailableCommands`, what `which` prints).
 
-3. **Expose busybox applets by name.** ios_system never dispatches on the
-   first word for wasm files: `ls` needs a file named `ls.wasm3` on the PATH.
+3. **Expose busybox applets by name** (busybox is not embedded today: it
+   fails 11 of 27 smoke tests on `wasm3-ios`; the recipe stays for when it
+   is). ios_system never dispatches on the first word for wasm files: `ls`
+   needs a file named `ls.wasm3` on the PATH.
    An IPA may not carry symlinks reliably, so at first launch create them in a
    writable directory that is on the PATH - `~/Library/bin` (ios_system adds
    it automatically) or a dedicated `~/Library/wasm-bin` that step 2 adds:
@@ -261,23 +331,41 @@ i.e. **the fork inside ios_system is more complete than upstream master**, and
    busybox.wasm3 finds the applet from `basename(argv[0])` after stripping
    `.wasm3` (patch `patches/busybox/0001-applet-name-strip-wasm3-suffix.patch`),
    verified by running a copy named `ls.wasm3`. Re-create the links when the
-   bundled module changes (compare modification dates); names that collide
-   with native ios_system commands (`ls`, `cat`, `grep`, `sed`, ... are native
-   in ios_system) are resolved by PATH order: native commands win when they
-   come first. If the GNU versions should win for some names, put their
-   directory first and prefix them as `grep.wasm3` etc.
+   bundled module changes (compare modification dates). A name that is also
+   a native ios_system command (`ls`, `cat`, `grep`, `sed`, ...) is taken by
+   the `.wasm3` file wherever the directory stands in `PATH` (step 2), so
+   embed a module under such a name only on purpose.
 
 4. **Environment.** Export `PWD` (the working-directory shim relies on it);
    `HOME`, `TMPDIR` (a writable directory inside the sandbox; `mktemp -p
-   $TMPDIR`), `LANG=C.UTF-8`, `TZ` as desired. `TMPDIR` inside the sandbox is
-   an absolute path such as `/var/mobile/Containers/Data/Application/<id>/tmp`
-   and works through the `/` preopen.
+   $TMPDIR`), `LANG=C.UTF-8`, `LC_ALL=C`, `COPYFILE_DISABLE=1`, `TZ` as
+   desired. `TMPDIR` inside the sandbox is an absolute path such as
+   `/var/mobile/Containers/Data/Application/<id>/tmp` and works through the
+   `/` preopen. `LC_ALL=C`: Darwin has no `C.UTF-8` locale, `setlocale(LC_ALL,
+   "")` fails on it, every native tool stays in the C locale anyway and the
+   ones that check warn (bsdtar: "Failed to set default locale"); the WASI
+   modules only know the C locale and pass UTF-8 bytes through unchanged.
+   `COPYFILE_DISABLE`: Apple's bsdtar packs extended attributes and resource
+   forks into AppleDouble `._name` entries and unpacks such entries of a
+   Mac-made archive back into the files; neither is wanted for archives
+   shared with other systems.
+
+   **Archives.** `tar` on the device is Apple's bsdtar with zlib and bzip2
+   built in: `tar -czf a.tgz dir` and `tar -xzf a.tgz` need no help. An
+   archive from a Mac is extracted with `tar -xzf a.tgz --exclude='._*'` (the
+   `._*` members are left as files with `COPYFILE_DISABLE`). The WASI tar is
+   not embedded: it cannot unpack a compressed format (`tar -z` forks a
+   `gzip`; "interprocess channel: Cannot pipe") and ignores `-C`; its recipe
+   `gzip -dc a.tgz | tar -x` works with any tar and is what the app documents.
 
 5. **Known limits** (what users will hit): no pipes between two *wasm*
    commands inside one module (ios_system pipes are between commands and are
    fine: `grep.wasm3 x f | sort.wasm3` works because each side is its own
    process-like thread); inside a tool, anything that forks fails (`xargs`,
-   `find -exec`, `tar -z`, `sed -e w`'s helpers, `$(cmd)` in ash); `chmod`/
+   `find -exec`, `tar -z`, `sed -e w`'s helpers, `$(cmd)` in ash); a tool
+   cannot walk a tree through directory descriptors (`tar -C`, `grep -r`,
+   `find`) nor rebind stdin/stdout to a file (`uniq IN OUT`, `shuf -o`);
+   `chmod`/
    `chown`/`df` cannot work; `sleep` busy-waits; no locale, no zoneinfo
    (`date` is UTC unless `TZ` is a fixed offset); every start-up re-compiles
    the module (~1 ms for small tools, tens of ms for openssl, see
@@ -290,7 +378,10 @@ i.e. **the fork inside ios_system is more complete than upstream master**, and
 | `fork`, `exec`, `xargs`, `find -exec`, `tar -z`, `$(...)` and pipes in `ash`, `openssl speed -multi`, `sort --parallel` | a WASI module cannot create processes; ios_system itself runs commands as threads | "Function not implemented"/"cannot fork"; exit status 123 for xargs |
 | `setjmp`/`longjmp` | wasi-sdk implements them with the exception-handling proposal; the app's wasm3 rejects such modules at parse time | tools are built with a non-jumping setjmp: busybox `ash` exits (status 2) where it would unwind, `vi` cannot be interrupted; GNU tools do not use setjmp |
 | `poll`/`select` on descriptors, `sleep` | `poll_oneoff` is not linked by the app's wasm3 | `sleep` busy-waits (wrapped); `poll`/`select` return ENOSYS |
-| `chmod`, `chown`, `df`, `stat -f` | no such WASI calls | ENOSYS ("Function not implemented") |
+| `chmod`, `chown`, `df`, `stat -f` | no such WASI calls | ENOSYS ("Function not implemented"); gzip, bzip2 and patch are patched to take ENOSYS as "not available" when they copy the mode onto an output file, unzip prints `fchmod (file attributes) error: Function not implemented` and extracts anyway |
+| `tar -C DIR`, GNU `grep -r`, `find` | ios_system's wasm3 ignores the directory descriptor of `*at()` calls and resolves the path against the process directory | `tar.wasm3: f: Cannot stat`, `(null): .: Invalid argument` - and why the native BSD grep (in-process `fts`, `--include`) and bsdtar are kept |
+| `uniq IN OUT`, `shuf -o OUT`, `ptx IN OUT` | `freopen()` needs `fd_renumber`, which the app's wasm3 does not link; `dup2` is ENOTSUP | "missing imported function ('wasi_snapshot_preview1.fd_renumber')"; `patches/coreutils/0002` gives the input side of uniq, tsort, shuf, split, csplit and dircolors a stream of its own |
+| `%e`/`%f` of `printf`, fractional `seq`, `sort -g` | wasi-libc's long-double printf/scanf is an archive of its own | without `-lc-printscan-long-double`: "Support for formatting long double values is currently disabled" + trap |
 | `id`/`whoami`/`ls -l` names | no `/etc/passwd` | numeric uid/gid 501 |
 | terminals: `stty`, `less`, `vi` full-screen, colours | no `/dev/tty`, no `ioctl`; stdio is a pipe/file | ENOTTY; `vi -es` (ex mode) works |
 | locale, timezone | C/POSIX locale only; no `/usr/share/zoneinfo` | `LANG` ignored, `date` in UTC |

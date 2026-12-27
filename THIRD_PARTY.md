@@ -70,6 +70,27 @@ The runtime statically links bzip2 1.0.8-2 (BSD-like), xz 5.6.4-2 (0BSD/LGPL/GPL
 mpdecimal 4.0.0-2 (BSD-2-Clause), libffi 3.4.7-2 (MIT), expat (MIT), zlib (zlib License),
 and OpenSSL 3.5.10-1 (Apache License 2.0).
 
+## Native Python packages (the wheelhouse)
+
+Seven packages are embedded with their binary modules as `PyExt_*.framework` bundles and
+their package trees in `Resources/python/lib/python3.13/site-packages` (the release
+`wheels-ios-10` of this repository, built by `tools/python/build-wheels.sh` from the
+sources on PyPI):
+
+| Package | Version | License | Binary modules |
+|---|---|---|---|
+| cffi | 2.1.1 | MIT-0 | `_cffi_backend` |
+| lxml | 6.2.1 | BSD-3-Clause | `lxml.etree`, `lxml.objectify`, `lxml.builder`, `lxml._elementpath`, `lxml.html.diff`, `lxml.html._difflib`, `lxml.sax` |
+| msgpack | 1.2.4 | Apache-2.0 | `msgpack._cmsgpack` |
+| numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | `numpy._core.*`, `numpy.fft._pocketfft_umath`, `numpy.linalg.*`, `numpy.random.*` |
+| pillow (PIL) | 13.0.0 | MIT-CMU | `PIL._imaging`, `PIL._imagingcms`, `PIL._imagingft`, `PIL._imagingmath`, `PIL._imagingmorph`, `PIL._imagingtk`, `PIL._webp`, `PIL._avif` |
+| regex | 2026.12.28 | Apache-2.0 AND CNRI-Python | `regex._regex` |
+| ujson | 6.1.0 | BSD-3-Clause AND TCL | `ujson` |
+
+lxml's binary modules statically link libxml2 2.13.8 and libxslt 1.1.43 (MIT), built from
+their sources; pillow's carry the image libraries of its PyPI wheel. `pycparser` 3.12
+(BSD-3-Clause), a pure-Python dependency of cffi, is embedded as well.
+
 ## Mozilla CA bundle
 
 `Resources/cacert.pem` is the Mozilla root certificate bundle published by the
@@ -120,6 +141,24 @@ Prebuilt `network_ios.xcframework` from
 (SHA-256 `9fe5f119b2d5568d2255e2540f36e76525bfbeaeda58f32f02592ca8d74f4178`):
 Apple's BSD network commands — BSD 3-Clause, Copyright (c) Apple Inc. and contributors.
 The dSYM files are not included.
+
+## Unix tools as WebAssembly (`Resources/wasm`)
+
+48 command-line tools compiled to WASI with wasi-sdk 34.0 by `tools/wasi`: the upstream
+tarballs pinned by SHA-256 in `tools/wasi/versions.sh`, with the patches in
+`tools/wasi/patches`, rebuilt bit for bit by `tools/wasi/build.ps1`. They are separate
+programs the app runs as interpreted modules through the wasm3 of ios_system, not code
+linked into the app. `Resources/wasm/MANIFEST.json` lists every module.
+
+| Group | Version | Tools | License |
+|---|---|---|---|
+| GNU coreutils | 9.13 | b2sum, base32, base64, basenc, cksum, comm, csplit, cut, dircolors, expand, expr, factor, fmt, fold, join, md5sum, nl, nproc, numfmt, od, paste, pathchk, pr, printf, ptx, realpath, seq, sha1sum, sha224sum, sha256sum, sha384sum, sha512sum, shred, split, tac, truncate, tsort, unexpand, yes | GPL-3.0-or-later |
+| GNU diffutils | 3.12 | cmp | GPL-3.0-or-later |
+| GNU gzip | 1.15 | gzip | GPL-3.0-or-later |
+| bzip2 | 1.0.8 | bzip2 | BSD-like (the bzip2 LICENSE file) |
+| Info-ZIP | zip 3.0, unzip 6.0 | unzip, zip | Info-ZIP license (BSD-like) |
+| GNU patch | 2.8.1 | patch | GPL-3.0-or-later |
+| xz | 5.8.5 | lzmainfo, xz, xzdec | 0BSD |
 
 ## pip
 

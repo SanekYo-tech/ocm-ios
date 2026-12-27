@@ -1,0 +1,29 @@
+From: tools/wasi
+Subject: util.c: set_file_attributes(): ENOSYS from chmod is not fatal
+
+patch writes the result to a temporary file in the target directory, gives it
+the permissions of the original, and renames it over the target. The fchmod()
+step was fatal on WASI: "**** Failed to set the permissions of file
+f.oXXXXXX : Function not implemented", exit status 2, the target left
+unchanged and the temporary file left behind. WASI preview 1 has no
+permission bits (wasi-libc's chmod answers ENOSYS); the function already
+tolerates ENOSYS for timestamps and for extended attributes two statements
+higher up, so do the same for the mode.
+
+--- a/src/util.c
++++ b/src/util.c
+@@ -361,8 +361,13 @@
+       /* The "diff --git" format does not store the file permissions of
+ 	 symlinks, so don't try to set symlink file permissions even on
+ 	 systems where we could.  */
++      /* WASI (tools/wasi): preview 1 has no permission bits and
++	 wasi-libc's chmod answers ENOSYS.  Treat that like the unsupported
++	 extended attributes above instead of failing after the output was
++	 written. */
+       if (! S_ISLNK (mode)
+-	  && (tofd < 0 ? safe_chmod (to, mode) : fchmod (tofd, mode)) < 0)
++	  && (tofd < 0 ? safe_chmod (to, mode) : fchmod (tofd, mode)) < 0
++	  && errno != ENOSYS && errno != ENOTSUP)
+ 	pfatal ("Failed to set the permissions of %s %s",
+ 		S_ISLNK (mode) ? "symbolic link" : "file",
+ 		quotearg (to));

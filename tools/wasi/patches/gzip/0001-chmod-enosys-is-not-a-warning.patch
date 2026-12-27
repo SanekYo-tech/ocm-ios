@@ -1,0 +1,42 @@
+From: tools/wasi
+Subject: gzip.c: copy_stat(): ENOSYS from chmod/utime is not a warning
+
+copy_stat() copies the mode and timestamps of the input onto the output file
+and warns when that fails; gzip's WARN also sets the exit status to 2. WASI
+preview 1 has no permission bits: wasi-libc's fchmod() always answers ENOSYS,
+so every in-place `gzip FILE` / `gzip -d FILE` printed
+"gzip: FILE.gz: Function not implemented" and exited with 2 although the
+archive was complete, and `gzip f && ...` stopped the chain. Treat ENOSYS as
+"not available on this host", like the chown calls next to it already do.
+
+--- a/gzip.c
++++ b/gzip.c
+@@ -1984,13 +1984,15 @@
+     if (restoring)
+       timespec[1] = time_stamp;
+ 
++    /* WASI (tools/wasi): a host without file timestamps answers ENOSYS
++       although the file is complete; that is not worth exit status 2. */
+     if (fdutimens (ofd, ofname, timespec) == 0)
+       {
+         if (restoring && 1 < verbose) {
+           fprintf (stderr, "%s: timestamp restored\n", quotef (ofname));
+         }
+       }
+-    else
++    else if (errno != ENOSYS)
+       WARN ((stderr, "%s: %s: %s\n", program_name, quotef (ofname),
+              strerror (errno)));
+ #endif
+@@ -2008,7 +2010,10 @@
+ #else
+     r = chmod (ofname, mode);
+ #endif
+-    if (r != 0)
++    /* WASI (tools/wasi): preview 1 has no permission bits and wasi-libc's
++       chmod()/fchmod() answer ENOSYS although the file is complete.  A
++       warning here would turn every `gzip FILE` into exit status 2. */
++    if (r != 0 && errno != ENOSYS)
+       WARN ((stderr, "%s: %s: %s\n", program_name, quotef (ofname),
+              strerror (errno)));
+ 

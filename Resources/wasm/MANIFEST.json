@@ -1,84 +1,62 @@
 {
+ "bundle": {
+  "bytes": 6236072,
+  "full_manifest": {
+   "image": "ocm-wasi",
+   "wasi_sdk": "34.0",
+   "wasm3_ios": "holzschu/wasm3@0e791b31dd43 (the wasm3 submodule of ios_system v3.0.6/3.0.7) + ios_system shell_cmds_ios/wasm3.c"
+  },
+  "modules": 48,
+  "path": "Resources/wasm",
+  "status_on_wasm3_ios": {
+   "broken": 0,
+   "untested": 0,
+   "works": 43,
+   "works with notes": 5
+  }
+ },
  "busybox_applet_smoke_failures": {},
  "busybox_applets": [],
  "groups": {
   "bzip2": {
-   "files": 2,
+   "files": 1,
+   "license": "BSD-like (bzip2 LICENSE file)",
    "modules": [
-    "bzip2",
-    "bzip2recover"
+    "bzip2"
    ],
-   "size": 143265
+   "size": 111758,
+   "version": "1.0.8"
   },
   "coreutils": {
-   "files": 103,
+   "files": 39,
+   "license": "GPL-3.0-or-later",
    "modules": [
-    "[",
     "b2sum",
     "base32",
     "base64",
-    "basename",
     "basenc",
-    "cat",
-    "chgrp",
-    "chmod",
-    "chown",
-    "chroot",
     "cksum",
     "comm",
-    "cp",
     "csplit",
     "cut",
-    "date",
-    "dd",
-    "df",
-    "dir",
     "dircolors",
-    "dirname",
-    "du",
-    "echo",
-    "env",
     "expand",
     "expr",
     "factor",
-    "false",
     "fmt",
     "fold",
-    "getlimits",
-    "ginstall",
-    "groups",
-    "head",
-    "hostid",
-    "id",
     "join",
-    "libstdbuf.so",
-    "link",
-    "ln",
-    "logname",
-    "ls",
     "md5sum",
-    "mkdir",
-    "mkfifo",
-    "mknod",
-    "mktemp",
-    "mv",
     "nl",
-    "nohup",
     "nproc",
     "numfmt",
     "od",
     "paste",
     "pathchk",
-    "pinky",
     "pr",
-    "printenv",
     "printf",
     "ptx",
-    "pwd",
-    "readlink",
     "realpath",
-    "rm",
-    "rmdir",
     "seq",
     "sha1sum",
     "sha224sum",
@@ -86,175 +64,109 @@
     "sha384sum",
     "sha512sum",
     "shred",
-    "shuf",
-    "sleep",
-    "sort",
     "split",
-    "stat",
-    "stdbuf",
-    "stty",
-    "sum",
-    "sync",
     "tac",
-    "tail",
-    "tee",
-    "test",
-    "timeout",
-    "touch",
-    "tr",
-    "true",
     "truncate",
     "tsort",
-    "tty",
-    "uname",
     "unexpand",
-    "uniq",
-    "unlink",
-    "users",
-    "vdir",
-    "wc",
-    "who",
-    "whoami",
     "yes"
    ],
-   "size": 12270844
+   "size": 5025267,
+   "version": "9.13"
   },
   "diffutils": {
-   "files": 4,
-   "modules": [
-    "cmp",
-    "diff",
-    "diff3",
-    "sdiff"
-   ],
-   "size": 413473
-  },
-  "findutils": {
-   "files": 2,
-   "modules": [
-    "find",
-    "xargs"
-   ],
-   "size": 434678
-  },
-  "gawk": {
    "files": 1,
+   "license": "GPL-3.0-or-later",
    "modules": [
-    "gawk"
+    "cmp"
    ],
-   "size": 694366
-  },
-  "grep": {
-   "files": 1,
-   "modules": [
-    "grep"
-   ],
-   "size": 233782
+   "size": 64441,
+   "version": "3.12"
   },
   "gzip": {
    "files": 1,
+   "license": "GPL-3.0-or-later",
    "modules": [
     "gzip"
    ],
-   "size": 106076
-  },
-  "openssl": {
-   "files": 1,
-   "modules": [
-    "openssl"
-   ],
-   "size": 2764012
+   "size": 106103,
+   "version": "1.15"
   },
   "patch": {
    "files": 1,
+   "license": "GPL-3.0-or-later",
    "modules": [
     "patch"
    ],
-   "size": 157558
-  },
-  "sed": {
-   "files": 1,
-   "modules": [
-    "sed"
-   ],
-   "size": 200480
-  },
-  "tar": {
-   "files": 1,
-   "modules": [
-    "tar"
-   ],
-   "size": 560089
-  },
-  "unknown": {
-   "files": 1,
-   "modules": [
-    "busybox"
-   ],
-   "size": 737662
+   "size": 157580,
+   "version": "2.8.1"
   },
   "xz": {
    "files": 3,
+   "license": "0BSD",
    "modules": [
     "lzmainfo",
     "xz",
     "xzdec"
    ],
-   "size": 358363
+   "size": 358363,
+   "version": "5.8.5"
   },
   "zip": {
    "files": 2,
+   "license": "Info-ZIP license (BSD-like; zip 3.0 and unzip 6.0)",
    "modules": [
     "unzip",
     "zip"
    ],
-   "size": 242919
+   "size": 412560,
+   "version": "6.0"
   }
  },
  "info": {
   "build_times_seconds": {
    "busybox": "52",
-   "bzip2": "2",
-   "coreutils": "153",
+   "bzip2": "3",
+   "coreutils": "22",
    "diffutils": "103",
    "findutils": "83",
    "gawk": "37",
    "grep": "57",
-   "gzip": "33",
+   "gzip": "2",
    "openssl": "39",
-   "patch": "46",
+   "patch": "2",
    "sed": "73",
    "tar": "74",
    "xz": "19",
-   "zip": "20"
+   "zip": "34"
   },
   "busybox_applet_count": 0,
-  "busybox_bytes": 0,
-  "gnu_total_bytes": 19317567,
+  "busybox_bytes": 737662,
+  "gnu_total_bytes": 18795499,
   "image": "ocm-wasi",
   "image_size": "1.9GB",
   "latency_ms": {
    "native": {
-    "seq": 1.0,
-    "true": 0.8
+    "seq": 0.9,
+    "true": 0.7
    },
    "wasm3": {
-    "busybox-true": 16.7,
-    "openssl-version": 75.3,
-    "seq": 14.4,
-    "true": 15.6
+    "busybox-true": 9.1,
+    "openssl-version": 43.7,
+    "seq": 9.3,
+    "true": 9.4
    },
    "wasm3-ios": {
-    "busybox-true": 15.3,
-    "openssl-version": 60.3,
-    "seq": 11.4,
-    "true": 11.3
+    "busybox-true": 16.1,
+    "openssl-version": 55.1,
+    "seq": 11.3,
+    "true": 9.1
    },
    "wasmtime": {
-    "busybox-true": 19.5,
-    "openssl-version": 60.2,
-    "seq": 14.6,
-    "true": 14.7
+    "busybox-true": 21.0,
+    "openssl-version": 60.4,
+    "seq": 16.5,
+    "true": 16.5
    }
   },
   "measurements": {
@@ -262,22 +174,22 @@
     "native": {
      "max_rss_mb": 845,
      "rc": 0,
-     "seconds": 2.1
+     "seconds": 2.0
     },
     "wasm3": {
      "max_rss_mb": 30,
      "rc": 0,
-     "seconds": 112.9
+     "seconds": 109.3
     },
     "wasm3-ios": {
      "max_rss_mb": 35,
      "rc": 0,
-     "seconds": 102.8
+     "seconds": 97.7
     },
     "wasmtime": {
-     "max_rss_mb": 84,
+     "max_rss_mb": 89,
      "rc": 0,
-     "seconds": 54.5
+     "seconds": 52.6
     }
    },
    "sort_input_bytes": 50888896,
@@ -286,39 +198,39 @@
      "native": {
       "max_rss_mb": 8,
       "rc": 0,
-      "seconds": 0.95
+      "seconds": 0.88
      },
      "wasm3": {
       "max_rss_mb": 10,
       "rc": 0,
-      "seconds": 6.63
+      "seconds": 6.07
      },
      "wasm3-ios": {
       "max_rss_mb": 11,
       "rc": 0,
-      "seconds": 7.54
+      "seconds": 7.18
      },
      "wasmtime": {
-      "max_rss_mb": 66,
+      "max_rss_mb": 63,
       "rc": 0,
-      "seconds": 1.49
+      "seconds": 1.23
      }
     },
     "gawk-loop": {
      "wasm3": {
       "out": "6749997750000",
       "rc": 0,
-      "seconds": 2.71
+      "seconds": 2.74
      },
      "wasm3-ios": {
       "out": "6749997750000",
       "rc": 0,
-      "seconds": 2.91
+      "seconds": 2.95
      },
      "wasmtime": {
       "out": "6749997750000",
       "rc": 0,
-      "seconds": 0.58
+      "seconds": 0.57
      }
     },
     "grep-count": {
@@ -330,7 +242,7 @@
      "wasm3": {
       "max_rss_mb": 4,
       "rc": 0,
-      "seconds": 0.1
+      "seconds": 0.08
      },
      "wasm3-ios": {
       "max_rss_mb": 4,
@@ -338,7 +250,7 @@
       "seconds": 0.01
      },
      "wasmtime": {
-      "max_rss_mb": 55,
+      "max_rss_mb": 54,
       "rc": 0,
       "seconds": 0.1
      }
@@ -347,22 +259,22 @@
      "native": {
       "max_rss_mb": 2,
       "rc": 0,
-      "seconds": 0.5
+      "seconds": 0.51
      },
      "wasm3": {
-      "max_rss_mb": 4,
+      "max_rss_mb": 3,
       "rc": 0,
-      "seconds": 2.62
+      "seconds": 2.58
      },
      "wasm3-ios": {
       "max_rss_mb": 4,
       "rc": 0,
-      "seconds": 3.0
+      "seconds": 3.04
      },
      "wasmtime": {
-      "max_rss_mb": 45,
+      "max_rss_mb": 43,
       "rc": 0,
-      "seconds": 0.55
+      "seconds": 0.81
      }
     },
     "sha256sum": {
@@ -374,39 +286,39 @@
      "wasm3": {
       "max_rss_mb": 3,
       "rc": 0,
-      "seconds": 0.54
+      "seconds": 0.49
      },
      "wasm3-ios": {
       "max_rss_mb": 4,
       "rc": 0,
-      "seconds": 0.49
+      "seconds": 0.46
      },
      "wasmtime": {
-      "max_rss_mb": 54,
+      "max_rss_mb": 51,
       "rc": 0,
-      "seconds": 0.13
+      "seconds": 0.12
      }
     },
     "xz-compress": {
      "native": {
       "max_rss_mb": 92,
       "rc": 0,
-      "seconds": 5.92
+      "seconds": 5.46
      },
      "wasm3": {
       "max_rss_mb": 93,
       "rc": 0,
-      "seconds": 21.76
+      "seconds": 21.72
      },
      "wasm3-ios": {
       "max_rss_mb": 97,
       "rc": 0,
-      "seconds": 28.11
+      "seconds": 26.27
      },
      "wasmtime": {
-      "max_rss_mb": 143,
+      "max_rss_mb": 144,
       "rc": 0,
-      "seconds": 6.37
+      "seconds": 6.68
      }
     }
    }
@@ -418,23 +330,8 @@
  },
  "modules": [
   {
-   "file": "[.wasm3",
-   "module": "[",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
-   "sha256": "81ce99ea4afe1f4cc6454953084cc4fcc636d0f05635b4164bc13be0311737a9",
-   "size": 100307,
-   "status": "works with notes",
-   "tests_failed": [
-    "version-["
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "b2sum.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "b2sum",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -449,6 +346,7 @@
   },
   {
    "file": "base32.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "base32",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -463,6 +361,7 @@
   },
   {
    "file": "base64.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "base64",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -476,21 +375,8 @@
    "version": "9.13"
   },
   {
-   "file": "basename.wasm3",
-   "module": "basename",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "eb8d6d03d81fcc33b0b28f334515e4ffef096f0c52ca1a39fbf28bbd94519aa0",
-   "size": 91342,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "basenc.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "basenc",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -504,134 +390,24 @@
    "version": "9.13"
   },
   {
-   "file": "busybox.wasm3",
-   "module": "busybox",
-   "notes": "multi-call; dispatches on argv[0] after the `.wasm3` suffix patch. Pipes, `$(...)`, job control, `find -exec`, `xargs`, `tar -z` need fork and fail; `ash` runs on a setjmp that never jumps (errors exit with status 2); `sleep` busy-waits.",
-   "pass_wasm3": "15/27",
-   "pass_wasm3-ios": "16/27",
-   "pass_wasmtime": "16/27",
-   "sha256": "b472873268386e73708574756b94b9e29d6b968e8c6ccb45a85461cbd0415312",
-   "size": 737662,
-   "status": "broken",
-   "tests_failed": [
-    "bb-version",
-    "bb-ls",
-    "bb-xz-bzip2",
-    "bb-diff",
-    "bb-xargs-fails",
-    "bb-seq-test-expr",
-    "bb-unzip",
-    "bb-ash-echo",
-    "bb-ash-loop",
-    "bb-ash-redirect",
-    "bb-vi-ex"
-   ],
-   "tests_total": 27,
-   "tool": "unknown",
-   "version": "?"
-  },
-  {
    "file": "bzip2.wasm3",
+   "license": "BSD-like (bzip2 LICENSE file)",
    "module": "bzip2",
-   "pass_wasm3": "2/2",
-   "pass_wasm3-ios": "2/2",
-   "pass_wasmtime": "2/2",
-   "sha256": "f4b3721b546b413be2c1f7c1d52a0ebf030ec338434f2f973ec63f66735a41c8",
-   "size": 111702,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 2,
-   "tool": "bzip2",
-   "version": "1.0.8"
-  },
-  {
-   "file": "bzip2recover.wasm3",
-   "module": "bzip2recover",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
-   "sha256": "f1083517ec751e37fea5f36a275f0a5361aeea52272d8934831bde189e4598e9",
-   "size": 31563,
+   "notes": "output files keep the default mode (WASI has no chmod).",
+   "pass_wasm3": "2/3",
+   "pass_wasm3-ios": "3/3",
+   "pass_wasmtime": "3/3",
+   "sha256": "182414b513eb21b8115df8184608b45868b8a7b5b4e165c32b86495c9afd8118",
+   "size": 111758,
    "status": "works with notes",
-   "tests_failed": [
-    "version-bzip2recover"
-   ],
-   "tests_total": 1,
+   "tests_failed": [],
+   "tests_total": 3,
    "tool": "bzip2",
    "version": "1.0.8"
-  },
-  {
-   "file": "cat.wasm3",
-   "module": "cat",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "87ee46ca60a69e6323fe6b2c3521a447da781f6d8fe5ef69fc7dd0fdda5af73f",
-   "size": 98521,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "chgrp.wasm3",
-   "module": "chgrp",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "8819fa1eb7b2f162d2308770180025431553177684b2c89805f4259688dd7e88",
-   "size": 123810,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "chmod.wasm3",
-   "module": "chmod",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "db9b5667a5ac8cb4289a6fd3736d5ed7032c39ed21356f1c054adc97b65cd834",
-   "size": 115992,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "chown.wasm3",
-   "module": "chown",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "7f6867d6568fa7afff511547bdf1d85778af20d489c7c1cea3ec61c77564dca3",
-   "size": 123802,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "chroot.wasm3",
-   "module": "chroot",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "9e083860251d3329fc9ba207fa495b4208adbf27a89573930d954f6166201993",
-   "size": 108683,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
   },
   {
    "file": "cksum.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "cksum",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -646,22 +422,22 @@
   },
   {
    "file": "cmp.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "cmp",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
+   "pass_wasm3": "2/2",
+   "pass_wasm3-ios": "2/2",
+   "pass_wasmtime": "2/2",
    "sha256": "cfc0097ea81faee028a62ac675b322f5c6be1b5070cc74408152f58e46537927",
    "size": 64441,
-   "status": "broken",
-   "tests_failed": [
-    "cmp"
-   ],
-   "tests_total": 1,
+   "status": "works",
+   "tests_failed": [],
+   "tests_total": 2,
    "tool": "diffutils",
    "version": "3.12"
   },
   {
    "file": "comm.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "comm",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -675,29 +451,14 @@
    "version": "9.13"
   },
   {
-   "file": "cp.wasm3",
-   "module": "cp",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "1dc28d59cdf1f6845611ac0f23c0cfd30b1a6753c5d5d5ad9671637714940c66",
-   "size": 151109,
-   "status": "broken",
-   "tests_failed": [
-    "mkdir-cp-mv-rm"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "csplit.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "csplit",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
    "pass_wasmtime": "1/1",
-   "sha256": "577184e6ad066c2a78a7c8ce55a1cf24e93cef92ae77764f0a0a085e33fb243d",
-   "size": 208904,
+   "sha256": "92c8cb0ac08e99e793f4ccebbee8504555e386d9cdccbcbd1cb3b86f2b1431d1",
+   "size": 208860,
    "status": "works",
    "tests_failed": [],
    "tests_total": 1,
@@ -706,182 +467,37 @@
   },
   {
    "file": "cut.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "cut",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
+   "pass_wasm3": "2/2",
+   "pass_wasm3-ios": "2/2",
+   "pass_wasmtime": "2/2",
    "sha256": "ddf5d214f2b059a4c7bc487310c69fff46a110ea977e23ed8967d652365c8a58",
    "size": 114420,
    "status": "works",
    "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "date.wasm3",
-   "module": "date",
-   "pass_wasm3": "3/3",
-   "pass_wasm3-ios": "3/3",
-   "pass_wasmtime": "3/3",
-   "sha256": "60547a41e11e69a1b782b12beedd25610b73f238a883d3f3e1788b1fbf423734",
-   "size": 146947,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 3,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "dd.wasm3",
-   "module": "dd",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
-   "sha256": "96b54d46cb22fbbd4bfe5889988b88785fe4ad1dfafda4583b7c5b17a8c95d50",
-   "size": 122446,
-   "status": "broken",
-   "tests_failed": [
-    "dd"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "df.wasm3",
-   "module": "df",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "9539ac0a0f341661e49ae42a792253a6108414dafb7609c9f2415e5c6bf2f22c",
-   "size": 131590,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "diff.wasm3",
-   "module": "diff",
-   "pass_wasm3": "1/2",
-   "pass_wasm3-ios": "1/2",
-   "pass_wasmtime": "1/2",
-   "sha256": "1ca76977da6835f88ce7ed1dcc5686c17428e923dd8f578c7f0ad093eeb80342",
-   "size": 216929,
-   "status": "broken",
-   "tests_failed": [
-    "diff-u"
-   ],
    "tests_total": 2,
-   "tool": "diffutils",
-   "version": "3.12"
-  },
-  {
-   "file": "diff3.wasm3",
-   "module": "diff3",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
-   "sha256": "043916be0a715130aa8b6790190340ba46827de0bae48b29558c5e42a316620d",
-   "size": 63617,
-   "status": "works with notes",
-   "tests_failed": [
-    "diff3"
-   ],
-   "tests_total": 1,
-   "tool": "diffutils",
-   "version": "3.12"
-  },
-  {
-   "file": "dir.wasm3",
-   "module": "dir",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "314ddb35cfba678b9071ef01beff83ae9a50d2a08aac767ae5efadc501295c62",
-   "size": 205002,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
    "tool": "coreutils",
    "version": "9.13"
   },
   {
    "file": "dircolors.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "dircolors",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "445dda013a5242b5b22ff58e6ef96e975e1e507845f48eeed005558548936500",
-   "size": 126171,
+   "pass_wasm3": "2/2",
+   "pass_wasm3-ios": "2/2",
+   "pass_wasmtime": "2/2",
+   "sha256": "745b25a9f30385fa59351f02438b84dffbbc3c29102122daca6db6b0c136c486",
+   "size": 127430,
    "status": "works",
    "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "dirname.wasm3",
-   "module": "dirname",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "a10bcbae0a119c1bd9952a7a9dd8d968a1bea995582f9243746fc8702b7b8bdf",
-   "size": 90677,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "du.wasm3",
-   "module": "du",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "58ebf8eb17e0708af392a05180fd25658577ed119ff98995ab2f951f04832168",
-   "size": 269934,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "echo.wasm3",
-   "module": "echo",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "46c5fe6c8a35284bab2c3141f57342a7fd896b9b39c2d915c980b15878e8c92d",
-   "size": 87766,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "env.wasm3",
-   "module": "env",
-   "pass_wasm3": "1/2",
-   "pass_wasm3-ios": "1/2",
-   "pass_wasmtime": "1/2",
-   "sha256": "8c2440f5368aada131e377ded4018eaf77eb14b231230a0f9c9b17df5e161bf4",
-   "size": 112033,
-   "status": "broken",
-   "tests_failed": [
-    "env"
-   ],
    "tests_total": 2,
    "tool": "coreutils",
    "version": "9.13"
   },
   {
    "file": "expand.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "expand",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -896,20 +512,22 @@
   },
   {
    "file": "expr.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "expr",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
+   "pass_wasm3": "2/2",
+   "pass_wasm3-ios": "2/2",
+   "pass_wasmtime": "2/2",
    "sha256": "9dc8bf76e069169baeef8ac1c7de4da5a6ed7a68a50a361de0e0e5b63707e8de",
    "size": 208297,
    "status": "works",
    "tests_failed": [],
-   "tests_total": 1,
+   "tests_total": 2,
    "tool": "coreutils",
    "version": "9.13"
   },
   {
    "file": "factor.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "factor",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -923,39 +541,8 @@
    "version": "9.13"
   },
   {
-   "file": "false.wasm3",
-   "module": "false",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "a68f0b2a5460c97748909a5ba3e87b304b84fdba03931ce0f415bf8e26fdca6d",
-   "size": 86085,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "find.wasm3",
-   "module": "find",
-   "pass_wasm3": "1/4",
-   "pass_wasm3-ios": "1/4",
-   "pass_wasmtime": "1/4",
-   "sha256": "076b72bc6935079d7598403a6cee28319c7ee6b322427b0e5520b8fdda9b5916",
-   "size": 330748,
-   "status": "broken",
-   "tests_failed": [
-    "find-name",
-    "find-printf",
-    "find-delete"
-   ],
-   "tests_total": 4,
-   "tool": "findutils",
-   "version": "4.11.0"
-  },
-  {
    "file": "fmt.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "fmt",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -970,6 +557,7 @@
   },
   {
    "file": "fold.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "fold",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -983,149 +571,24 @@
    "version": "9.13"
   },
   {
-   "file": "gawk.wasm3",
-   "module": "gawk",
-   "notes": "`cmd | getline` / `print | \"cmd\"` need popen and fail at run time.",
-   "pass_wasm3": "4/4",
-   "pass_wasm3-ios": "2/4",
-   "pass_wasmtime": "2/4",
-   "sha256": "9b74ac5c49b34a22b42a69de0b967aadfa420b320c76e87086208c5c5ae76dc7",
-   "size": 694366,
-   "status": "broken",
-   "tests_failed": [
-    "awk-field",
-    "awk-func-regex"
-   ],
-   "tests_total": 4,
-   "tool": "gawk",
-   "version": "5.4.2"
-  },
-  {
-   "file": "getlimits.wasm3",
-   "module": "getlimits",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "58810f54931f3543a306c70e774c20a806e163d798110ff529443734aa30e985",
-   "size": 110557,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "ginstall.wasm3",
-   "module": "ginstall",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
-   "sha256": "4de2c3c4706eb2ed9c26d5d482aee43770490c149f5e37bb05df359fd6c8646b",
-   "size": 157683,
-   "status": "works with notes",
-   "tests_failed": [
-    "version-ginstall"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "grep.wasm3",
-   "module": "grep",
-   "notes": "egrep/fgrep/zgrep/Z are not separate modules (argv[0] aliases); use -E/-F. -z (gzip) needs a helper process.",
-   "pass_wasm3": "4/5",
-   "pass_wasm3-ios": "4/5",
-   "pass_wasmtime": "4/5",
-   "sha256": "3c1d31713bd3e9082e94131ecb9858018b242695508279b8e28fea69b1ba904c",
-   "size": 233782,
-   "status": "broken",
-   "tests_failed": [
-    "grep-E-file"
-   ],
-   "tests_total": 5,
-   "tool": "grep",
-   "version": "3.12"
-  },
-  {
-   "file": "groups.wasm3",
-   "module": "groups",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "0e12e1b005adcb9f149d02f2bbaa4510fb54a353daa5eddedcfb68ca95bf9e1b",
-   "size": 91614,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "gzip.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "gzip",
-   "notes": "gunzip/zcat are argv[0] aliases of gzip (not exported): use `gzip -d`/`gzip -dc`.",
-   "pass_wasm3": "4/5",
-   "pass_wasm3-ios": "4/5",
-   "pass_wasmtime": "4/5",
-   "sha256": "1edb7829f377f282e07dc8a5422c8de6ee51ae26f33232353a4648ee97c1736e",
-   "size": 106076,
-   "status": "broken",
-   "tests_failed": [
-    "gzip-file-test"
-   ],
-   "tests_total": 5,
+   "notes": "gunzip/zcat are argv[0] aliases of gzip (not exported): use `gzip -d`/`gzip -dc`. Output files keep the default mode (WASI has no chmod).",
+   "pass_wasm3": "6/6",
+   "pass_wasm3-ios": "6/6",
+   "pass_wasmtime": "6/6",
+   "sha256": "8e67b0d204a76dfdb2891d16b1166f9ceda4fe8d4d8e93fa03f1bb08c4fc4e71",
+   "size": 106103,
+   "status": "works with notes",
+   "tests_failed": [],
+   "tests_total": 6,
    "tool": "gzip",
    "version": "1.15"
   },
   {
-   "file": "head.wasm3",
-   "module": "head",
-   "pass_wasm3": "1/2",
-   "pass_wasm3-ios": "1/2",
-   "pass_wasmtime": "1/2",
-   "sha256": "9342ce54ceb5a2d106a68dff6b0cd6b51cf116dbf58a004ac01f68f3b3dd5794",
-   "size": 100950,
-   "status": "broken",
-   "tests_failed": [
-    "wc-yes-head"
-   ],
-   "tests_total": 2,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "hostid.wasm3",
-   "module": "hostid",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "a3d67d810c195a5929481efcc0621525d78b1b153ed37d36a513fd6d36189262",
-   "size": 89308,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "id.wasm3",
-   "module": "id",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
-   "sha256": "3908924d2a7fa5248b23b037b04d44a3deef51fe728797c7e88b8178f7cfd291",
-   "size": 97653,
-   "status": "broken",
-   "tests_failed": [
-    "id"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "join.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "join",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1139,82 +602,8 @@
    "version": "9.13"
   },
   {
-   "file": "libstdbuf.so.wasm3",
-   "module": "libstdbuf.so",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
-   "sha256": "04ff3d3b1fece35bf1ac7b16445457f9e316b855b53ea4be8f577fa1ff4aae57",
-   "size": 789,
-   "status": "works with notes",
-   "tests_failed": [
-    "version-libstdbuf.so"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "link.wasm3",
-   "module": "link",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "b98e9b2135661bf7ed1c31de3c60ba1d66dab5f2e6df92e851a88ed637ab167b",
-   "size": 91822,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "ln.wasm3",
-   "module": "ln",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "47cbd3d6bbb1e2dcdb9d15281bb1e39ec45f19aa4ebdb7abcfe2d6fd3006d20f",
-   "size": 116501,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "logname.wasm3",
-   "module": "logname",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "c2312f97118813773afee1b962ce516fef5056511b3804d4ce071021450834ce",
-   "size": 89263,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "ls.wasm3",
-   "module": "ls",
-   "pass_wasm3": "1/3",
-   "pass_wasm3-ios": "1/3",
-   "pass_wasmtime": "1/3",
-   "sha256": "9cbb5aa6af1da321252e01a05661ca1d36c21fe8f25098e9ea57876e2e1c5f17",
-   "size": 204994,
-   "status": "broken",
-   "tests_failed": [
-    "ls-la-root",
-    "ls-pwd-cwd"
-   ],
-   "tests_total": 3,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "lzmainfo.wasm3",
+   "license": "0BSD",
    "module": "lzmainfo",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1229,6 +618,7 @@
   },
   {
    "file": "md5sum.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "md5sum",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1242,81 +632,8 @@
    "version": "9.13"
   },
   {
-   "file": "mkdir.wasm3",
-   "module": "mkdir",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "88602dc58121426fc8a27768842df72a2f8be47fe8ff6b7e8ddcceaf0b0a3305",
-   "size": 101343,
-   "status": "broken",
-   "tests_failed": [
-    "mkdir-cp-mv-rm"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "mkfifo.wasm3",
-   "module": "mkfifo",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "274b4d488d9e02fb4f45ede75bd22aa03ddb81a95aefac04aecf6a0b42628f77",
-   "size": 101552,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "mknod.wasm3",
-   "module": "mknod",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "990f2f44f4a9ed965ddb7e9b4e60e5e81cc3eff41f98534683d40648f239b135",
-   "size": 107012,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "mktemp.wasm3",
-   "module": "mktemp",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "e6b7901f81860dc5d1631466b1d2687cd6c9040dc5d0ed8d69615e3c629cd8ee",
-   "size": 99375,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "mv.wasm3",
-   "module": "mv",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "7f162dfe2f7bdc364c1088c97c0dd98005d96cf906c1cf83b2c09f615b244053",
-   "size": 158081,
-   "status": "broken",
-   "tests_failed": [
-    "mkdir-cp-mv-rm"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "nl.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "nl",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1330,21 +647,8 @@
    "version": "9.13"
   },
   {
-   "file": "nohup.wasm3",
-   "module": "nohup",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "d457d70e4f0aab8f8f7f588571ad9f51c1b70370166c86b26bcc946dfa7dd6d1",
-   "size": 96149,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "nproc.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "nproc",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1359,12 +663,13 @@
   },
   {
    "file": "numfmt.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "numfmt",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
    "pass_wasmtime": "1/1",
-   "sha256": "738afec13d156a8f326793293600598e3b25fd2ab15375dd5dba9d8802d048c8",
-   "size": 129165,
+   "sha256": "ec5945c2b064bb4e81668263320590ed28c6037e546f2580fa12e76c3b4447b6",
+   "size": 130288,
    "status": "works",
    "tests_failed": [],
    "tests_total": 1,
@@ -1373,38 +678,22 @@
   },
   {
    "file": "od.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "od",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "59325771d7d7e725d112f19354da18b2635128b3943f8037a2fbb7b09eaf8f7d",
-   "size": 130410,
+   "pass_wasm3": "2/2",
+   "pass_wasm3-ios": "2/2",
+   "pass_wasmtime": "2/2",
+   "sha256": "ec723d568b85796381c226728dd1079b977f080e476f107a28546136cc27df81",
+   "size": 135093,
    "status": "works",
    "tests_failed": [],
-   "tests_total": 1,
+   "tests_total": 2,
    "tool": "coreutils",
    "version": "9.13"
   },
   {
-   "file": "openssl.wasm3",
-   "module": "openssl",
-   "notes": "no sockets (no s_client/s_server), no async, no engines; `speed -multi` needs fork and is disabled.",
-   "pass_wasm3": "6/9",
-   "pass_wasm3-ios": "7/9",
-   "pass_wasmtime": "6/9",
-   "sha256": "d07abaa2a3e031a6fadafc14f27d15ada77434086edbd1b3c1bfbf35133116c1",
-   "size": 2764012,
-   "status": "broken",
-   "tests_failed": [
-    "openssl-x509-text",
-    "openssl-ciphers"
-   ],
-   "tests_total": 9,
-   "tool": "openssl",
-   "version": "3.5.10"
-  },
-  {
    "file": "paste.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "paste",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1419,27 +708,27 @@
   },
   {
    "file": "patch.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "patch",
-   "pass_wasm3": "1/3",
-   "pass_wasm3-ios": "1/3",
-   "pass_wasmtime": "1/3",
-   "sha256": "c1f6cfbbb68faa7bc0e4b280e9544f67c4e0c67561e39e1a7992d4b683b449fd",
-   "size": 157558,
-   "status": "broken",
-   "tests_failed": [
-    "patch-apply",
-    "patch-reverse"
-   ],
+   "notes": "the permissions of a patched file are not restored (WASI has no chmod); its timestamps are.",
+   "pass_wasm3": "3/3",
+   "pass_wasm3-ios": "3/3",
+   "pass_wasmtime": "3/3",
+   "sha256": "92e0ea160627f07fedc7a2900d39a73d017603a66806947e35a97e837c3d1e06",
+   "size": 157580,
+   "status": "works with notes",
+   "tests_failed": [],
    "tests_total": 3,
    "tool": "patch",
    "version": "2.8.1"
   },
   {
    "file": "pathchk.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "pathchk",
-   "pass_wasm3": "1/1",
+   "pass_wasm3": "0/1",
    "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
+   "pass_wasmtime": "0/1",
    "sha256": "dcdea56fdaac63dca8112c5009b81a24358315d1f79aaf30a1ae40ffc77b7619",
    "size": 92864,
    "status": "works",
@@ -1449,21 +738,8 @@
    "version": "9.13"
   },
   {
-   "file": "pinky.wasm3",
-   "module": "pinky",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "bd8993269ee12b8d6395e8d2a55ad7357052eea4de3efe5f840caeab5a7e0038",
-   "size": 105594,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "pr.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "pr",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1477,35 +753,23 @@
    "version": "9.13"
   },
   {
-   "file": "printenv.wasm3",
-   "module": "printenv",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "216a37d17f5fa571ec0a6c03e6308435c0bc1e45de27d4a7aa881aa7e6b588a7",
-   "size": 91828,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "printf.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "printf",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "14dc481c5524a5ba88640d0fa5c712a964a445d7e1ada17edf0dab4423a1d86a",
-   "size": 245773,
+   "pass_wasm3": "2/2",
+   "pass_wasm3-ios": "2/2",
+   "pass_wasmtime": "2/2",
+   "sha256": "c312f3fc4c0fb2f7ed6c9264d6eafec998299ae527338c7c0cbb35ae77747369",
+   "size": 255995,
    "status": "works",
    "tests_failed": [],
-   "tests_total": 1,
+   "tests_total": 2,
    "tool": "coreutils",
    "version": "9.13"
   },
   {
    "file": "ptx.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "ptx",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1519,35 +783,8 @@
    "version": "9.13"
   },
   {
-   "file": "pwd.wasm3",
-   "module": "pwd",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "f0dafeb728839fe1ccfe52e29cff37aa615c39c9e3ad5bc3703100730c4c7144",
-   "size": 100195,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "readlink.wasm3",
-   "module": "readlink",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "e7d509be22a58d456250a1221e329138c58459bb90268c9b84877b5373f20825",
-   "size": 102007,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "realpath.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "realpath",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1561,85 +798,23 @@
    "version": "9.13"
   },
   {
-   "file": "rm.wasm3",
-   "module": "rm",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "a720760b2bf73ccb4fc1be1fa51d1bc9088bb7302ab9fd995609085ddc55ed3c",
-   "size": 118910,
-   "status": "broken",
-   "tests_failed": [
-    "mkdir-cp-mv-rm"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "rmdir.wasm3",
-   "module": "rmdir",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "56c15d37762e3cd9c0d43bab0e4cf056877d7efd4744277a8a97a59c2c38c610",
-   "size": 95129,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "sdiff.wasm3",
-   "module": "sdiff",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "d3f5a09882839c71323a76bef10314ef564b6e9b5d6192bd87735070e0e7e830",
-   "size": 68486,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "diffutils",
-   "version": "3.12"
-  },
-  {
-   "file": "sed.wasm3",
-   "module": "sed",
-   "notes": "`w file`/`e cmd` work except `e` (needs a child process).",
-   "pass_wasm3": "3/4",
-   "pass_wasm3-ios": "2/4",
-   "pass_wasmtime": "3/4",
-   "sha256": "4e3c18d7240841d3adffce3eaf37f6efe1a45fae370ec7ff4923091b9a068c73",
-   "size": 200480,
-   "status": "broken",
-   "tests_failed": [
-    "sed-inplace",
-    "sed-hold-space"
-   ],
-   "tests_total": 4,
-   "tool": "sed",
-   "version": "4.10"
-  },
-  {
    "file": "seq.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "seq",
-   "pass_wasm3": "1/2",
-   "pass_wasm3-ios": "1/2",
-   "pass_wasmtime": "1/2",
-   "sha256": "e32002df123c39788625b6ad2c1992a44f8f92abece265a6f7d960f796a28b2c",
-   "size": 108192,
-   "status": "broken",
-   "tests_failed": [
-    "seq-sep"
-   ],
+   "pass_wasm3": "2/2",
+   "pass_wasm3-ios": "2/2",
+   "pass_wasmtime": "2/2",
+   "sha256": "1552bae70d19005e5fb18fbd9036ce1b34c7c61acbbe24dfaccf74829ec0d1af",
+   "size": 118464,
+   "status": "works",
+   "tests_failed": [],
    "tests_total": 2,
    "tool": "coreutils",
    "version": "9.13"
   },
   {
    "file": "sha1sum.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "sha1sum",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1654,6 +829,7 @@
   },
   {
    "file": "sha224sum.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "sha224sum",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1668,6 +844,7 @@
   },
   {
    "file": "sha256sum.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "sha256sum",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1682,6 +859,7 @@
   },
   {
    "file": "sha384sum.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "sha384sum",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1696,6 +874,7 @@
   },
   {
    "file": "sha512sum.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "sha512sum",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1710,10 +889,11 @@
   },
   {
    "file": "shred.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "shred",
-   "pass_wasm3": "1/1",
+   "pass_wasm3": "0/1",
    "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
+   "pass_wasmtime": "0/1",
    "sha256": "033712fb4010f7ef74c1a157f77f6ff36d64ddd33f617afc9a788ba09538df0e",
    "size": 119936,
    "status": "works",
@@ -1723,129 +903,14 @@
    "version": "9.13"
   },
   {
-   "file": "shuf.wasm3",
-   "module": "shuf",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
-   "sha256": "1c43e06ee6a6a472e1c58f26b8abbf6484aa10d050cecfb3bf61218435077443",
-   "size": 109110,
-   "status": "works with notes",
-   "tests_failed": [
-    "shuf-seed"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "sleep.wasm3",
-   "module": "sleep",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "efd29f17b44682f87e36c2caf5218252f2577650b2e3fa403fc471a5e4e936c2",
-   "size": 104263,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "sort.wasm3",
-   "module": "sort",
-   "pass_wasm3": "3/3",
-   "pass_wasm3-ios": "3/3",
-   "pass_wasmtime": "3/3",
-   "sha256": "c1d3aafad94f5e998d1c83a075d2f6aedca8c02af8b00ffd4fbc5e917ffa204b",
-   "size": 174316,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 3,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "split.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "split",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
    "pass_wasmtime": "1/1",
-   "sha256": "031b32342d912b12323f912e741d8db1fdea099e92ad00ef431ac79263f3c6cd",
-   "size": 121742,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "stat.wasm3",
-   "module": "stat",
-   "pass_wasm3": "1/2",
-   "pass_wasm3-ios": "1/2",
-   "pass_wasmtime": "1/2",
-   "sha256": "1185d65fd4e4e5980c1e715f038628c267c542b9e2c1f95b612493e61288f93d",
-   "size": 137025,
-   "status": "broken",
-   "tests_failed": [
-    "touch-stat"
-   ],
-   "tests_total": 2,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "stdbuf.wasm3",
-   "module": "stdbuf",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "69fecf22d8af52fdac79bfed24559f07c2eb26fe49d2fe7b7a0ce8fd1356c648",
-   "size": 99015,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "stty.wasm3",
-   "module": "stty",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "912fc5269dc5ec0c5007c8280e91828ad5feda16cd578c4b899128f23ef52aee",
-   "size": 112596,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "sum.wasm3",
-   "module": "sum",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "afb6f67bdd24a249a49cf20993189640e1c7d357e20e4e03adf04d150a75dc47",
-   "size": 100935,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "sync.wasm3",
-   "module": "sync",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "75e187e11656d6b79f47846a709b88275aea7f93f53913e7a3acd353a323f983",
-   "size": 94608,
+   "sha256": "fbecb8d8b5c0dd6d697b90211d155f3ca7fbb57b5a07c00474a88f84e11ff142",
+   "size": 121782,
    "status": "works",
    "tests_failed": [],
    "tests_total": 1,
@@ -1854,6 +919,7 @@
   },
   {
    "file": "tac.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "tac",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1867,124 +933,8 @@
    "version": "9.13"
   },
   {
-   "file": "tail.wasm3",
-   "module": "tail",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "4ab298e14c60ed00857aacf622dd0143f57219ac59fae5ef5f4fb378861e97be",
-   "size": 128958,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "tar.wasm3",
-   "module": "tar",
-   "notes": "compressed formats are detected but not decompressed: -z/-j/-J need helper processes; pipe through the gzip/xz modules.",
-   "pass_wasm3": "4/4",
-   "pass_wasm3-ios": "3/4",
-   "pass_wasmtime": "4/4",
-   "sha256": "b7146dfa0ece3ba3a5fa4960c44778fba16914a173790bfe8976922c177da267",
-   "size": 560089,
-   "status": "broken",
-   "tests_failed": [
-    "tar-extract"
-   ],
-   "tests_total": 4,
-   "tool": "tar",
-   "version": "1.35"
-  },
-  {
-   "file": "tee.wasm3",
-   "module": "tee",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "8b3253952a070648349411fffce6cc1df824a66139383ebe06c43d8a04a8bdad",
-   "size": 100644,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "test.wasm3",
-   "module": "test",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "6f6997565d1ce45dbd4e3b72a6a2c4ef5e7b6d9bcf10160bba446b597bbda3b7",
-   "size": 100307,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "timeout.wasm3",
-   "module": "timeout",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "6e6db1a8a51edcf88e7c10195bd40eb65dfd575d02d26ba64f3aaa34e8d57e2e",
-   "size": 109363,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "touch.wasm3",
-   "module": "touch",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
-   "sha256": "21519357a42618afe539ce99c10877c067b2b0ac8e8f14f3fc4cd4cc350a4eeb",
-   "size": 134080,
-   "status": "broken",
-   "tests_failed": [
-    "touch-stat"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "tr.wasm3",
-   "module": "tr",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "78a3fa3416ca517eb2ff9a5e40d57834a3f784687f4fac21251794a976c08109",
-   "size": 104294,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "true.wasm3",
-   "module": "true",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "fd7a5d14c70ade5a98d93beb91d9b78bb6025d528a0fe15479aa778301d19300",
-   "size": 86085,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "truncate.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "truncate",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -1999,40 +949,13 @@
   },
   {
    "file": "tsort.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "tsort",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
    "pass_wasmtime": "1/1",
-   "sha256": "b41c139110c1667c4f7b57a47343ae4f684b3ee309c69476ec63a2bf36dbe9d7",
-   "size": 95894,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "tty.wasm3",
-   "module": "tty",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "88a70f7699db0f90d2e4290a1785b8cc29057b1a6673a3c302881acfeed27131",
-   "size": 89692,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "uname.wasm3",
-   "module": "uname",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "a161b11696b2d0177a06151540e7004abc0a6b1f80070a32669287abbe961d9d",
-   "size": 92146,
+   "sha256": "091f55e7a018b378edea1cec7b013035a3c779981d9fccae0073e0c21875a90d",
+   "size": 97131,
    "status": "works",
    "tests_failed": [],
    "tests_total": 1,
@@ -2041,6 +964,7 @@
   },
   {
    "file": "unexpand.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "unexpand",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -2054,137 +978,23 @@
    "version": "9.13"
   },
   {
-   "file": "uniq.wasm3",
-   "module": "uniq",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "05e2f52d762ad6e4d4257e799d5ebe590a2bb0da77ac1122a436e91d6a6beeb7",
-   "size": 103737,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "unlink.wasm3",
-   "module": "unlink",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "8c9c8c2a4dec9371866209fa0b6accb8557f4d369be64c8908dee553922c3aad",
-   "size": 91898,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
    "file": "unzip.wasm3",
+   "license": "Info-ZIP license (BSD-like; zip 3.0 and unzip 6.0)",
    "module": "unzip",
-   "pass_wasm3": "1/2",
-   "pass_wasm3-ios": "1/2",
-   "pass_wasmtime": "1/2",
-   "sha256": "17c7264b6b149c7d3e703ad028ce4ce6080d49840b19c644d1ff9e23b6f38b2b",
-   "size": 187563,
-   "status": "broken",
-   "tests_failed": [
-    "zip-unzip-roundtrip"
-   ],
-   "tests_total": 2,
+   "pass_wasm3": "2/3",
+   "pass_wasm3-ios": "3/3",
+   "pass_wasmtime": "3/3",
+   "sha256": "ed524a5aefdf11eb8d92fca16d9fa2bf2c1d4f16db733f0d802ee2df134ec2d0",
+   "size": 187826,
+   "status": "works",
+   "tests_failed": [],
+   "tests_total": 3,
    "tool": "zip",
    "version": "6.0"
   },
   {
-   "file": "users.wasm3",
-   "module": "users",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "99b507d4c0b3941a6257d7ff369b8d0e727c78ba2d5e7c908792e1c41a39abda",
-   "size": 93597,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "vdir.wasm3",
-   "module": "vdir",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "22072f9c617bb8b0ccf735c0002d6b912b07b42d04aaf1a61079291eb1e66612",
-   "size": 205002,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "wc.wasm3",
-   "module": "wc",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
-   "sha256": "2fcc5edceabdfa172f3ae124ae1ef648e7a072e229f3a80e9755a5c90835f206",
-   "size": 112692,
-   "status": "broken",
-   "tests_failed": [
-    "wc"
-   ],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "who.wasm3",
-   "module": "who",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "b8e775cb6ebe1eec0f6aa41cf6a2c63167191f308f6398cecbe5bc1e7b9194a6",
-   "size": 106290,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "whoami.wasm3",
-   "module": "whoami",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "bd4d07844af44d2c0024b0d618a2088737925efad27dba9268dc024c3851f126",
-   "size": 89361,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "coreutils",
-   "version": "9.13"
-  },
-  {
-   "file": "xargs.wasm3",
-   "module": "xargs",
-   "pass_wasm3": "1/1",
-   "pass_wasm3-ios": "1/1",
-   "pass_wasmtime": "1/1",
-   "sha256": "153c0e9ee9505f42054dedc138a3244e8c73f6180f562a48c10c819020ebbe29",
-   "size": 103930,
-   "status": "works",
-   "tests_failed": [],
-   "tests_total": 1,
-   "tool": "findutils",
-   "version": "4.11.0"
-  },
-  {
    "file": "xz.wasm3",
+   "license": "0BSD",
    "module": "xz",
    "notes": "threads disabled; presets above -9 need more memory than the 256 MiB cap to compress.",
    "pass_wasm3": "3/3",
@@ -2200,6 +1010,7 @@
   },
   {
    "file": "xzdec.wasm3",
+   "license": "0BSD",
    "module": "xzdec",
    "pass_wasm3": "1/1",
    "pass_wasm3-ios": "1/1",
@@ -2214,36 +1025,32 @@
   },
   {
    "file": "yes.wasm3",
+   "license": "GPL-3.0-or-later",
    "module": "yes",
-   "pass_wasm3": "0/1",
-   "pass_wasm3-ios": "0/1",
-   "pass_wasmtime": "0/1",
+   "pass_wasm3": "1/1",
+   "pass_wasm3-ios": "1/1",
+   "pass_wasmtime": "1/1",
    "sha256": "2396b1c530fddfbeee6720c24310598b8b9a3fdcbfe1da555df7ff34b784303b",
    "size": 89894,
-   "status": "broken",
-   "tests_failed": [
-    "wc-yes-head"
-   ],
+   "status": "works",
+   "tests_failed": [],
    "tests_total": 1,
    "tool": "coreutils",
    "version": "9.13"
   },
   {
    "file": "zip.wasm3",
+   "license": "Info-ZIP license (BSD-like; zip 3.0 and unzip 6.0)",
    "module": "zip",
-   "notes": "zip 3.0 / unzip 6.0; permissions cannot be restored (no chmod), timestamps are; large-file offsets stay 32-bit in this old code.",
-   "pass_wasm3": "0/3",
-   "pass_wasm3-ios": "0/3",
-   "pass_wasmtime": "0/3",
-   "sha256": "2986baef5173fd284c2df67b51ebef70f329040a708646745858db870dbe7ffe",
-   "size": 55356,
-   "status": "broken",
-   "tests_failed": [
-    "zip-unzip-roundtrip",
-    "zip-list",
-    "zip-vs-native-unzip"
-   ],
-   "tests_total": 3,
+   "notes": "zip 3.0 / unzip 6.0 with 64-bit offsets and Zip64. Permissions cannot be restored (no chmod): unzip prints `fchmod (file attributes) error: Function not implemented` and extracts anyway; timestamps are restored.",
+   "pass_wasm3": "3/4",
+   "pass_wasm3-ios": "4/4",
+   "pass_wasmtime": "4/4",
+   "sha256": "b2bff677524ee17f0ec2b1aedaeb46225f3ba6649cdfd8e057d86e0d97fd37a7",
+   "size": 224734,
+   "status": "works with notes",
+   "tests_failed": [],
+   "tests_total": 4,
    "tool": "zip",
    "version": "3.0"
   }

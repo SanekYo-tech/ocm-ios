@@ -9,12 +9,17 @@
 #   -DNO_LCHOWN -DNO_LCHMOD   lchown/lchmod do not exist in wasi-libc
 #   -DUIDGID_NOT_OTHER  UID/GID fields are 32-bit
 #   -DUNICODE_SUPPORT -DUNICODE_WCHAR -DDIRENT   UTF-8 names, dirent.h
+#   -DLARGE_FILE_SUPPORT  64-bit file offsets and Zip64. Without it unix/osdep.h
+#                     makes zoff_t = off_t (64-bit) but uzoff_t = unsigned long
+#                     (32-bit), and zip refuses to start: "zip error: Not
+#                     supported (uzoff_t not same size as zoff_t)". unzip gets
+#                     the same define so both sides agree on the offset type.
 # Only `zip` and `unzip` are exported: zipcloak needs crypt(), and
 # funzip/zipnote/zipsplit/unzipsfx are argv[0] siblings or of little use.
-# Creating and extracting archives works, including deflate/bzip2-less
-# "stored"/"deflated" entries, directories, timestamps and `-d`, `-l`, `-t`.
-# File permissions cannot be restored (WASI has no chmod): unzip reports
-# "cannot set permissions" style warnings for entries with mode bits.
+# Creating and extracting archives works, including "stored"/"deflated"
+# entries, directories, timestamps and `-d`, `-l`, `-t`. File permissions
+# cannot be restored (WASI has no chmod): unzip reports a warning for entries
+# with mode bits.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
@@ -42,7 +47,7 @@ CPPCMD="$WASI_SDK_PATH/bin/clang --target=$WASI_TARGET --sysroot=$WASI_SYSROOT -
 # Both packages are pre-C99 code that relies on implicit declarations
 # (isatty, tzset, ...); clang 15+ makes those errors.
 OLDCFLAGS="$CFLAGS -Wno-implicit-function-declaration"
-DEFS="-D_GNU_SOURCE -DUNIX -DUNICODE_SUPPORT -DUNICODE_WCHAR -DDIRENT -DUIDGID_NOT_OTHER -DNO_LCHOWN -DNO_LCHMOD"
+DEFS="-D_GNU_SOURCE -DUNIX -DUNICODE_SUPPORT -DUNICODE_WCHAR -DDIRENT -DLARGE_FILE_SUPPORT -DUIDGID_NOT_OTHER -DNO_LCHOWN -DNO_LCHMOD"
 
 # --- zip 3.0 ---------------------------------------------------------------
 cd "$zsrc"

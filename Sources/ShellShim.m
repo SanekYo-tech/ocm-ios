@@ -417,6 +417,19 @@ void OCMShellInit(NSString *root) {
                 }
                 ios_setenv("PATH", path.UTF8String, 1);
                 ios_setenv("LANG", "C.UTF-8", 1);
+                // Darwin has no "C.UTF-8" locale: setlocale(LC_ALL, "") fails on it, which
+                // leaves every native tool in the C locale anyway and makes the ones that
+                // check (bsdtar: "Failed to set default locale") warn. LC_ALL=C is accepted
+                // everywhere and changes nothing else: the WASI modules only know the C
+                // locale, UTF-8 bytes pass through every tool as they are, and CPython
+                // switches on its UTF-8 mode by itself under the C locale.
+                ios_setenv("LC_ALL", "C", 1);
+                // Apple's tar (bsdtar) packs extended attributes and resource forks into
+                // AppleDouble "._name" entries and unpacks such entries of a Mac-made
+                // archive back into the files; neither is wanted for archives shared with
+                // other systems. An archive from a Mac is extracted with
+                // `tar -xzf a.tgz --exclude='._*'`.
+                ios_setenv("COPYFILE_DISABLE", "1", 1);
                 ios_setenv("TERM", "xterm-256color", 1);
                 // curl verifies TLS through OpenSSL, which has no default store on iOS: the
                 // bundle carries the Mozilla roots, for it as for Python.

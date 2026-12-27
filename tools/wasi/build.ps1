@@ -34,6 +34,8 @@ $toolList = @($Tools -split "," | Where-Object { $_ -ne "" })
 
 docker info *> $null
 if ($LASTEXITCODE -ne 0) { throw "Docker is not running" }
+# -TestOnly means "the modules are already built: run the tests and write the manifest"
+if ($TestOnly) { $Test = $true }
 New-Item -ItemType Directory -Force $out, $logs | Out-Null
 
 # 1. image

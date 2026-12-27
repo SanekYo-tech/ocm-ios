@@ -27,6 +27,26 @@ import subprocess
 TOOLS = ["busybox", "coreutils", "findutils", "grep", "sed", "diffutils", "gawk",
          "tar", "gzip", "bzip2", "xz", "zip", "patch", "openssl"]
 
+# Licence of each tool's sources (SPDX where there is one). The modules are
+# built from these sources without changes except patches/<tool>/ (and the
+# shim in front of wasi-libc), so they are distributed under the same terms.
+LICENSES = {
+    "busybox": "GPL-2.0-only",
+    "coreutils": "GPL-3.0-or-later",
+    "findutils": "GPL-3.0-or-later",
+    "grep": "GPL-3.0-or-later",
+    "sed": "GPL-3.0-or-later",
+    "diffutils": "GPL-3.0-or-later",
+    "gawk": "GPL-3.0-or-later",
+    "tar": "GPL-3.0-or-later",
+    "gzip": "GPL-3.0-or-later",
+    "patch": "GPL-3.0-or-later",
+    "bzip2": "BSD-like (bzip2 LICENSE file)",
+    "xz": "0BSD",
+    "zip": "Info-ZIP license (BSD-like; zip 3.0 and unzip 6.0)",
+    "openssl": "Apache-2.0",
+}
+
 # Documented limitations, written by hand from the sources, the exploration
 # steps and the test runs (see README.md, "What does not work, and why").
 NOTES = {
@@ -35,19 +55,30 @@ NOTES = {
                "(errors exit with status 2); `sleep` busy-waits.",
     "coreutils": "no fork/exec: `xargs`-style helpers and everything that spawns (`timeout`, `stdbuf`, `nohup`, "
                  "`nice`, `su`, `chroot`, `stty`) cannot work at run time; `sleep` busy-waits; `chmod`/`chown` "
-                 "return ENOSYS; no user database (`id` prints numeric ids); `df` has no filesystem data.",
+                 "return ENOSYS; no user database (`id` prints numeric ids); `df` has no filesystem data. "
+                 "A file operand is read through its own stream/descriptor (patches/coreutils 0002); the forms that "
+                 "rebind stdout (`uniq IN OUT`, `shuf -o OUT`, `ptx IN OUT`) fail on ios_system's wasm3 "
+                 "(no fd_renumber): redirect instead.",
     "findutils": "`find` works; `-exec`/`-ok` and `xargs` need child processes and fail.",
-    "grep": "egrep/fgrep/zgrep/Z are not separate modules (argv[0] aliases); use -E/-F. -z (gzip) needs a helper process.",
-    "tar": "compressed formats are detected but not decompressed: -z/-j/-J need helper processes; pipe through the gzip/xz modules.",
-    "zip": "zip 3.0 / unzip 6.0; permissions cannot be restored (no chmod), timestamps are; large-file offsets stay 32-bit in this old code.",
+    "grep": "egrep/fgrep/zgrep/Z are not separate modules (argv[0] aliases); use -E/-F. -z (gzip) needs a helper "
+            "process. -r/-R do not work: gnulib's fts() opens the directories with openat() on a descriptor, "
+            "which ios_system's wasm3 ignores ((null): DIR: Invalid argument). The app keeps the native BSD grep, "
+            "which has -r and --include.",
+    "tar": "compressed formats are detected but not decompressed: -z/-j/-J need helper processes; pipe through "
+           "the gzip/xz modules. -C DIR is ignored by ios_system's wasm3 (openat() on a directory descriptor): "
+           "create and extract from the directory itself.",
+    "zip": "zip 3.0 / unzip 6.0 with 64-bit offsets and Zip64. Permissions cannot be restored (no chmod): unzip "
+           "prints `fchmod (file attributes) error: Function not implemented` and extracts anyway; timestamps "
+           "are restored.",
     "openssl": "no sockets (no s_client/s_server), no async, no engines; `speed -multi` needs fork and is disabled.",
     "gawk": "`cmd | getline` / `print | \"cmd\"` need popen and fail at run time.",
     "xz": "threads disabled; presets above -9 need more memory than the 256 MiB cap to compress.",
     "sed": "`w file`/`e cmd` work except `e` (needs a child process).",
     "diffutils": "no `--from-file=-` with helpers; everything else is single-process.",
-    "gzip": "gunzip/zcat are argv[0] aliases of gzip (not exported): use `gzip -d`/`gzip -dc`.",
-    "bzip2": "",
-    "patch": "",
+    "gzip": "gunzip/zcat are argv[0] aliases of gzip (not exported): use `gzip -d`/`gzip -dc`. Output files keep "
+            "the default mode (WASI has no chmod).",
+    "bzip2": "output files keep the default mode (WASI has no chmod).",
+    "patch": "the permissions of a patched file are not restored (WASI has no chmod); its timestamps are.",
 }
 
 
@@ -151,7 +182,7 @@ def main():
         if tool == "zip":
             ver = "3.0" if f[:-6] == "zip" else "6.0"
         modules.append(dict(file=f, module=f[:-6], tool=tool, version=ver,
-                            size=os.path.getsize(p), sha256=h))
+                            size=os.path.getsize(p), sha256=h, license=LICENSES.get(tool, "?")))
 
     # per-module test status
     eng = {}
@@ -188,7 +219,8 @@ def main():
 
     groups = {}
     for m in modules:
-        g = groups.setdefault(m["tool"], dict(files=0, size=0, modules=[]))
+        g = groups.setdefault(m["tool"], dict(files=0, size=0, modules=[], version=versions.get(m["tool"], "?"),
+                                              license=LICENSES.get(m["tool"], "?")))
         g["files"] += 1
         g["size"] += m["size"]
         g["modules"].append(m["module"])
@@ -245,7 +277,9 @@ def main():
     L.append("Link flags of every module: `-Os -std=gnu17`, `-Wl,--stack-first`, `-Wl,-z,stack-size=1048576` "
              "(1 MiB C stack), `-Wl,--max-memory=268435456` (256 MiB cap), `--wrap` of `poll_oneoff`; linked "
              "with `libocmwasi.a` (compatibility layer, tools/wasi/shim/) and wasi-libc's "
-             "`-lwasi-emulated-signal -lwasi-emulated-mman -lwasi-emulated-getpid -lwasi-emulated-process-clocks`.\n")
+             "`-lwasi-emulated-signal -lwasi-emulated-mman -lwasi-emulated-getpid -lwasi-emulated-process-clocks`. "
+             "The coreutils programs that format a long double (`seq`, `printf`, `sort`, `od`, `numfmt`, "
+             "`getlimits`) also link `-lc-printscan-long-double`.\n")
     L.append("## Summary\n")
     L.append("| what | value |")
     L.append("|---|---|")
@@ -260,12 +294,13 @@ def main():
         sum(1 for m in modules if m["status"] == "broken"),
         sum(1 for m in modules if m["status"] == "untested")))
     L.append("")
-    L.append("### Sizes per tool\n")
-    L.append("| tool | version | files | bytes |")
-    L.append("|---|---|---:|---:|")
+    L.append("## Sizes per tool\n")
+    L.append("| tool | version | licence | files | bytes |")
+    L.append("|---|---|---|---:|---:|")
     for tname in TOOLS:
         if tname in groups:
-            L.append("| %s | %s | %d | %d |" % (tname, versions.get(tname, "?"), groups[tname]["files"], groups[tname]["size"]))
+            L.append("| %s | %s | %s | %d | %d |" % (tname, versions.get(tname, "?"), LICENSES.get(tname, "?"),
+                                                   groups[tname]["files"], groups[tname]["size"]))
     L.append("")
     L.append("### Build time (wall clock, inside Docker)\n")
     L.append("| tool | seconds |")
@@ -297,12 +332,12 @@ def main():
         L.append("### Measurements\n")
         L.extend(fmt_extra(extra))
     L.append("## Modules\n")
-    L.append("| module | tool | version | size (bytes) | SHA-256 | status (%s) | wasm3 master | wasmtime | notes |" % a.primary)
-    L.append("|---|---|---|---:|---|---|---|---|---|")
+    L.append("| module | tool | version | licence | size (bytes) | SHA-256 | status (%s) | wasm3 master | wasmtime | notes |" % a.primary)
+    L.append("|---|---|---|---|---:|---|---|---|---|---|")
     for m in modules:
         note = (m.get("notes", "") + (" Failed: " + ", ".join(m.get("tests_failed", [])) if m.get("tests_failed") else "")).strip()
-        L.append("| %s | %s | %s | %d | `%s` | %s | %s | %s | %s |" % (
-            m["module"], m["tool"], m["version"], m["size"], m["sha256"], m["status"],
+        L.append("| %s | %s | %s | %s | %d | `%s` | %s | %s | %s | %s |" % (
+            m["module"], m["tool"], m["version"], m.get("license", "?"), m["size"], m["sha256"], m["status"],
             m.get("pass_wasm3", "-"), m.get("pass_wasmtime", "-"), note or "-"))
     L.append("")
     L.append("## BusyBox applets (%d)\n" % len(bb_applets))
@@ -330,7 +365,8 @@ OPEN_NOTES = """\
 * **terminals**: no `/dev/tty`, no `ioctl`; `isatty` is false for all descriptors (ios_system wires stdio to files/pipes anyway), so there is no colour, no progress bars and no interactive `vi`/`less`.
 * **locale/timezone**: only the C/POSIX locale exists (`LANG` is ignored; `sort` is byte-order). No `/usr/share/zoneinfo`: `date` with `TZ=<zone>` falls back to UTC; `-u` and `TZ=UTC` work.
 * **network**: no sockets at all (`openssl s_client`, `nc`, `wget` are not built).
-* **paths**: at most 511 bytes (ios_system's WASI shim returns EINVAL beyond), and a wasm command's working directory is the app's `/` unless the shell exports `PWD` (the shim's constructor calls `chdir(getenv("PWD"))`).
+* **paths**: at most 511 bytes (ios_system's WASI shim returns EINVAL beyond), and a wasm command's working directory is the app's `/` unless the shell exports `PWD` (the shim's constructor calls `chdir(getenv("PWD"))`; in the app the process directory is `/` and `PWD` is the job directory below it).
+* **directory descriptors**: ios_system's wasm3 ignores the directory descriptor of every `*at()` call and resolves the path against the process directory. Tools that walk a tree through descriptors therefore fail: `tar -C DIR`, GNU `grep -r`, `find`; and nothing can rebind stdin/stdout to a file (`freopen()` needs fd_renumber, `dup2()` does not exist), so `uniq FILE` & co. are patched to read through a stream of their own (patches/coreutils/0002) and `uniq IN OUT` & co. fail.
 * **memory**: each module declares a 256 MiB maximum; `malloc` beyond it fails cleanly ("out of memory") on wasm3 and wasmtime instead of taking the app down. wasm3 grows the linear memory as needed (`memory.grow` works; without a declared maximum a module grew to 1.5 GiB under the app's interpreter).
 * **interpreter stack**: ios_system gives wasm3 a 1 MiB runtime stack; deep recursion (a few thousand nested calls) traps with "stack overflow" regardless of the C stack size.
 """
