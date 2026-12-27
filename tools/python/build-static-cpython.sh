@@ -197,6 +197,13 @@ $rejects
   unset status
   note "configure: $(( $(date +%s) - started )) s"
 
+  # The rule that links Python.framework ends with LIBS alone. It was written for a build
+  # whose extension modules bring their own libraries; static modules keep theirs in
+  # MODLIBS, as every other link rule of the Makefile knows.
+  sed -i '' -e 's/-framework CoreFoundation \$(LIBS)/-framework CoreFoundation $(LIBS) $(MODLIBS)/' "$src/Makefile"
+  grep -q -- '-framework CoreFoundation $(LIBS) $(MODLIBS)' "$src/Makefile" \
+    || die "the framework link rule of the configured Makefile was not found; cannot add MODLIBS"
+
   log "building $triple with -j$JOBS"
   started=$(date +%s)
   ( cd "$src" && env -u PKG_CONFIG_PATH "${build_env[@]}" make -j"$JOBS" all > "$LOGS/make-$sdk.$arch.log" 2>&1 ) || status=$?
