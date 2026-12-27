@@ -117,6 +117,27 @@ the patch only fits that version. Use BEEWARE_REF=$BEEWARE_REF with CPYTHON=$pin
   DEP_VERSIONS="bzip2 $bzip2_VERSION, xz $xz_VERSION, mpdecimal $mpdecimal_VERSION, openssl $openssl_VERSION, libffi $libffi_VERSION"
 }
 
+# Unpacks the static libraries of the five dependencies for one target (only the static
+# ones: the shared libraries in the archives are not signed code) and checks that every
+# archive the configure line names is there. The versions are those fetch_inputs pinned.
+unpack_deps() {  # sdk arch inst
+  local sdk="$1" arch="$2" inst="$3" line dep variable tag prefix version d
+  for line in $DEPS; do
+    IFS=: read -r dep variable tag prefix <<< "$line"
+    version="${dep}_VERSION"
+    # shellcheck disable=SC2154
+    version="${!version}"
+    mkdir -p "$inst/deps/$prefix-$version"
+    tar --exclude='*.dylib' -zxf "$DL/$prefix-$version-$sdk.$arch.tar.gz" -C "$inst/deps/$prefix-$version" < /dev/null
+  done
+  # shellcheck disable=SC2154
+  for d in "$inst/deps/xz-$xz_VERSION/lib/liblzma.a" "$inst/deps/bzip2-$bzip2_VERSION/lib/libbz2.a" \
+           "$inst/deps/mpdecimal-$mpdecimal_VERSION/lib/libmpdec.a" "$inst/deps/openssl-$openssl_VERSION/lib/libssl.a" \
+           "$inst/deps/libffi-$libffi_VERSION/lib/libffi.a"; do
+    [ -f "$d" ] || die "$d is missing from the dependency archives"
+  done
+}
+
 # Fails with the tail of the log: a configure or make log is tens of thousands of lines,
 # and the error is at its end.
 tail_or_ok() {  # log  what
@@ -149,21 +170,10 @@ $rejects
   elif [ -d "$src/iOS/Resources/bin" ]; then apple="$src/iOS"
   else die "no iOS/Resources/bin in the patched CPython source"; fi
   chmod 755 "$apple/Resources/bin/"*
-  local line dep variable tag prefix version
-  for line in $DEPS; do
-    IFS=: read -r dep variable tag prefix <<< "$line"
-    # shellcheck disable=SC2154
-    version="${!variable}"
-    mkdir -p "$inst/deps/$prefix-$version"
-    # Only the static archives: the shared ones in the archive are not signed code.
-    tar --exclude='*.dylib' -zxf "$DL/$prefix-$version-$sdk.$arch.tar.gz" -C "$inst/deps/$prefix-$version" < /dev/null
-  done
+  unpack_deps "$sdk" "$arch" "$inst"
   local xz="$inst/deps/xz-$xz_VERSION" bz2="$inst/deps/bzip2-$bzip2_VERSION" \
     mpdec="$inst/deps/mpdecimal-$mpdecimal_VERSION" ssl="$inst/deps/openssl-$openssl_VERSION" \
     ffi="$inst/deps/libffi-$libffi_VERSION"
-  for d in "$xz/lib/liblzma.a" "$bz2/lib/libbz2.a" "$mpdec/lib/libmpdec.a" "$ssl/lib/libssl.a" "$ffi/lib/libffi.a"; do
-    [ -f "$d" ] || die "$d is missing from the dependency archives"
-  done
 
   log "configuring $triple (static modules, no test modules)"
   # Environment for the three steps: the compiler stubs resolve to xcrun, the build

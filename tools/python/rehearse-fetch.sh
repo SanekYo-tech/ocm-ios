@@ -24,8 +24,10 @@ mkdir -p "$WORK/src" && tar -zxf "$DL/Python-$CPYTHON.tgz" --strip-components=1 
 find "$WORK/src" -name '*.rej' | head -5
 if [ -d "$WORK/src/Platforms/Apple/iOS/Resources/bin" ]; then apple="$WORK/src/Platforms/Apple/iOS"; elif [ -d "$WORK/src/iOS/Resources/bin" ]; then apple="$WORK/src/iOS"; else apple=none; fi
 echo "apple resources dir: $apple"; ls "$apple/Resources" 2>/dev/null | head
-echo "--- dependency archives carry the static libraries the configure line names ---"
-for f in "$DL"/*.tar.gz; do
-  case "$f" in *Python-*) continue;; esac
-  tar -tzf "$f" | grep -E 'lib(liblzma|bz2|mpdec|ssl|ffi)\.a$' | sed "s#^#$(basename "$f"): #" || echo "$(basename "$f"): NO static lib matched"
+echo "--- the dependency stage of every target: unpack and check the static libraries ---"
+for target in $TARGETS; do
+  inst="$WORK/inst-${target%.*}.${target#*.}"
+  rm -rf "$inst" && mkdir -p "$inst"
+  unpack_deps "${target%.*}" "${target#*.}" "$inst"
+  echo "$target: $(find "$inst" -name '*.a' | xargs -n1 basename | sort | tr '\n' ' ')"
 done
