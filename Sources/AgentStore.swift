@@ -52,7 +52,7 @@ enum AgentPaths {
             - Работай только внутри папки OpenCode.
             - Сначала прочитай нужные файлы, потом меняй.
             - Git есть (libgit2): init/status/add/commit/log/diff/branch/checkout.
-            - Python 3.13 beta: python3 script.py и python3 -c "код"; без pip, с ssl/sqlite3.
+            - Python 3.13: python3 script.py, python3 -c "код", pip install <пакет> (только чистые Python-пакеты); ssl/sqlite3 есть.
             - Не запускай node/npm и компиляторы — их нет на iOS.
             - Для команд используй встроенный Unix-shell (ls, cat, grep, sed, awk, find, diff, tar) и сеть: curl, nc, dig, host, ping.
             - Отвечай на языке пользователя.
@@ -71,7 +71,7 @@ enum AgentPaths {
             - Агент читает и редактирует их прямо на устройстве.
             - Папка `.opencode` хранит конфигурацию.
 
-            Встроенный Unix-shell (ls, cat, grep, sed, awk, find, sort, uniq, wc, diff, cp, mv, rm, mkdir, tar), git через libgit2 (init/status/add/reset/commit/log/diff/branch/checkout/rev-parse/remote/config/clone) и Python 3.13 (без pip). Нет node, npm и компиляторов.
+            Встроенный Unix-shell (ls, cat, grep, sed, awk, find, sort, uniq, wc, diff, cp, mv, rm, mkdir, tar), git через libgit2 (init/status/add/reset/commit/log/diff/branch/checkout/rev-parse/remote/config/clone) и Python 3.13 с pip (pip install <пакет> — чистые Python-пакеты). Нет node, npm и компиляторов.
             """
             try? text.write(to: readme, atomically: true, encoding: .utf8)
         }

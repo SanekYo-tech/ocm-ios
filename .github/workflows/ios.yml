@@ -157,7 +157,17 @@ jobs:
           # linking and dlopen are unaffected. It invalidates existing signatures, hence the order.
           while IFS= read -r -d '' fw; do
             binary="$fw/$(basename "$fw" .framework)"
-            if [ -f "$binary" ]; then xcrun strip -S -x "$binary"; fi
+            # A binary Apple's strip refuses (network_ios, built by an older linker) is kept
+            # as it is: symbols only cost size. The copy is stripped, so a refusal leaves the
+            # original untouched.
+            if [ -f "$binary" ]; then
+              if cp "$binary" "$binary.stripped" && xcrun strip -S -x "$binary.stripped"; then
+                mv "$binary.stripped" "$binary"
+              else
+                rm -f "$binary.stripped"
+                echo "::warning::strip refused $binary; it keeps its symbols (size only)"
+              fi
+            fi
           done < <(find "$PAYLOAD_APP/Frameworks" -maxdepth 1 -name '*.framework' -print0)
           while IFS= read -r -d '' so; do
             xcrun strip -S -x "$so"
@@ -266,6 +276,7 @@ jobs:
             - Git: второй `git pull` подряд больше не оставляет репозиторий в состоянии слияния; отказ `git push` объясняется словами git («fetch first» или «non-fast-forward»).
             - **Сеть в терминале:** `curl` (TLS проверяется через встроенные корни Mozilla) и инструменты BSD — `nc`, `dig`, `host`, `nslookup`, `ping`, `whois`, `ifconfig`, `telnet`.
             - Первая команда терминала больше не ждёт системную службу координации файлов, из-за которой первый `ls` мог «зависать» на десять и больше секунд.
+            - **pip.** `python3 -m pip install <пакет>` (или `pip install <пакет>`) ставит чистые Python-пакеты с PyPI; пакеты с нативными расширениями не устанавливаются — на устройстве нет компилятора.
             - Список моделей берётся из каталога шлюза и содержит только те, что говорят Chat Completions: Claude, GPT и Gemini обслуживаются через их собственные API, которых приложение не говорит, и больше не попадают в выбор.
 
             Известные проблемы: прежние (`git push`/`pull` в тестах на симуляторе и редкое зависание первой команды `ls`) разобраны и закрыты; новых не выявлено.
@@ -277,7 +288,7 @@ jobs:
 
             Требования: iOS 17+, arm64. Liquid Glass — на iOS 26; на iOS 17–18 используется material-fallback.
 
-            Ограничения iOS: нет Node/npm и компиляторов; Python работает без pip, но с ssl/sqlite3; терминал использует встроенный набор Unix-команд.
+            Ограничения iOS: нет Node/npm и компиляторов; pip ставит только чистые Python-пакеты (без нативных расширений); ssl/sqlite3 включены.
           files: ${{ runner.temp }}/release/OpenCode-iOS-*
           make_latest: true
           fail_on_unmatched_files: true

@@ -378,8 +378,8 @@ struct NativeTerminalView: View {
         ["Встроенные команды: cd pwd echo ls export unset set true false exit",
          "Unix (ios_system): " + OCMShellAvailableCommands().joined(separator: " "),
          "git: init status add reset commit log diff branch checkout rev-parse remote config clone",
-         "python3: python3 script.py или python3 -c \"код\" — есть ssl и sqlite3, нет pip",
-         "Нет node, npm и компиляторов.",
+         "python3: python3 script.py, python3 -c \"код\"; pip install <пакет> — чистые Python-пакеты; ssl и sqlite3 есть",
+         "Нет node, npm и компиляторов; пакеты Python с нативными расширениями не устанавливаются.",
          "Tab — дополнение пути, ↑ ↓ — история."]
     }
 

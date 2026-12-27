@@ -121,6 +121,29 @@ final class PythonTests: XCTestCase {
         XCTAssertEqual(alive.text, "alive\n")
     }
 
+    /// pip ships inside the bundle. It needs no network to say what it is.
+    func testPipReportsItsVersion() async throws {
+        try await PythonRuntime.warmUp(in: sandbox.url)
+        let out = try await runPython("python3 -m pip --version", cwd: sandbox.url)
+        XCTAssertEqual(out.code, ShellExitCode.ok, out.text)
+        XCTAssertTrue(out.text.contains("pip 26."), out.text)
+    }
+
+    /// A pure-Python package installs into the user site and is importable at once. pip
+    /// needs the ssl module for the network; where the binary modules do not load (the
+    /// simulator test host), there is nothing to test here.
+    func testPipInstallsAPurePythonPackage() async throws {
+        try NetworkGate.require()
+        try await PythonRuntime.warmUp(in: sandbox.url)
+        let tls = try await runPython("python3 -c \"import ssl\"", cwd: sandbox.url)
+        try XCTSkipIf(tls.code != ShellExitCode.ok, "the ssl module does not load here: \(tls.text)")
+        let install = try await runPython("python3 -m pip install --quiet six", cwd: sandbox.url, bound: 180)
+        XCTAssertEqual(install.code, ShellExitCode.ok, install.text)
+        let used = try await runPython("python3 -c \"import six; print(six.__version__)\"", cwd: sandbox.url)
+        XCTAssertEqual(used.code, ShellExitCode.ok, used.text)
+        XCTAssertFalse(used.text.isEmpty, used.text)
+    }
+
     func testCommandDetection() async throws {
         XCTAssertTrue(OCMPythonIsCommand("python3 -c 'x'"))
         XCTAssertTrue(OCMPythonIsCommand("python script.py"))

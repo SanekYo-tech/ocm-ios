@@ -38,7 +38,7 @@ extension AgentEngine {
         let int = WireJSON.schema("integer")
         let bool = WireJSON.schema("boolean")
         let todos = WireJSON.listOf(WireJSON.schema("object"))
-        let bashDescription = "Выполнить Unix-команду в рабочей папке. Доступны ls, cat, grep, sed, awk, find, sort, uniq, wc, diff, cp, mv, rm, mkdir, tar, curl, nc, dig, host, ping, git (init/status/add/reset/commit/log/diff/branch/checkout/switch/rev-parse/remote/config/clone/fetch/pull/push) и python3 (без pip). Нет node, npm и компиляторов. timeout — лимит выполнения в миллисекундах (от 5 секунд до 10 минут)."
+        let bashDescription = "Выполнить Unix-команду в рабочей папке. Доступны ls, cat, grep, sed, awk, find, sort, uniq, wc, diff, cp, mv, rm, mkdir, tar, curl, nc, dig, host, ping, git (init/status/add/reset/commit/log/diff/branch/checkout/switch/rev-parse/remote/config/clone/fetch/pull/push) и python3 с pip (чистые Python-пакеты). Нет node, npm и компиляторов. timeout — лимит выполнения в миллисекундах (от 5 секунд до 10 минут)."
         let globDescription = "Найти файлы по glob-шаблону (например " + "**/" + "*.swift" + ")."
         var tools = ToolList()
         if !readOnly {

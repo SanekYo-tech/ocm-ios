@@ -861,6 +861,9 @@ static NSString *initializePython(void) {
     NSString *pycache = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES)
                             .firstObject stringByAppendingPathComponent:@"ocm-pycache"];
     setenv("PYTHONPYCACHEPREFIX", pycache.fileSystemRepresentation, 1);
+    // The bundle's site-packages is read-only on a device: pip installs into the user's
+    // site, inside the app's container, whatever the bundle's permissions are here.
+    setenv("PIP_USER", "1", 1);
 
     wchar_t *whome = pDecode(home.fileSystemRepresentation, NULL);
     wchar_t *wprog = pDecode("python3", NULL);
@@ -898,8 +901,11 @@ static NSString *initializePython(void) {
 
     NSString *dynload = [[NSBundle.mainBundle.privateFrameworksPath
         stringByAppendingPathComponent:@"Python.framework/lib-dynload"] copy];
+    // The user site is on the path from the start, so a package pip installs is
+    // importable in this interpreter at once, without a restart.
     NSString *bootstrap = [NSString stringWithFormat:
-        @"import sys\nfor _p in [%@, %@, %@]:\n    if _p not in sys.path:\n        sys.path.insert(0, _p)\nsys.argv = ['python3']\n",
+        @"import site, sys\nfor _p in [%@, %@, %@]:\n    if _p not in sys.path:\n        sys.path.insert(0, _p)\n"
+        "_us = site.getusersitepackages()\nif _us not in sys.path:\n    sys.path.append(_us)\nsys.argv = ['python3']\n",
         pyLiteral(dynload), pyLiteral(lib), pyLiteral([lib stringByAppendingPathComponent:@"site-packages"])];
     if (pRunString(bootstrap.UTF8String) != 0) {
         pErrClear();

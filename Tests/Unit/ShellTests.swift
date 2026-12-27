@@ -373,4 +373,11 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
         XCTAssertTrue(result.output.hasPrefix("200") || result.output.hasPrefix("3"), result.output)
     }
+
+    /// `pip` is `python3 -m pip` under its own name.
+    func testPipCommandRunsThePipModule() async throws {
+        let result = try await runShell("pip --version", cwd: sandbox.path)
+        XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
+        XCTAssertTrue(result.output.contains("pip 26."), result.output)
+    }
 }

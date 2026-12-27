@@ -119,3 +119,13 @@ Prebuilt `network_ios.xcframework` from
 (SHA-256 `9fe5f119b2d5568d2255e2540f36e76525bfbeaeda58f32f02592ca8d74f4178`):
 Apple's BSD network commands — BSD 3-Clause, Copyright (c) Apple Inc. and contributors.
 The dSYM files are not included.
+
+## pip
+
+[pip](https://pypi.org/project/pip/26.3.1/) 26.3.1, the pure-Python wheel
+`pip-26.3.1-py3-none-any.whl` (SHA-256
+`5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb`), unpacked into
+`Resources/python/lib/python3.13/site-packages`. MIT License, Copyright (c) 2016 Dan Ryan
+and the pip contributors. Its vendored libraries (requests, urllib3, rich, packaging,
+pygments, truststore, …) keep their own licences, copied along in
+`pip-26.3.1.dist-info/licenses/`.

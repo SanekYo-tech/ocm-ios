@@ -1003,8 +1003,8 @@ final class AgentEngine {
         Сеть: curl (проверяет сертификаты через встроенные корни Mozilla), nc, dig, host, nslookup, ping, ping6, whois, ifconfig, telnet.
         Это BSD-окружение, а не GNU: у sed -i нужен аргумент суффикса (sed -i '' file), некоторых GNU-флагов нет. Конвейеры и перенаправления работают.
         Git работает через встроенный libgit2: init, status, add, reset, commit -m (и -am, --amend), log, diff, branch, checkout, switch, rev-parse, remote, config, clone, fetch, pull (только fast-forward), push (нужен токен в Настройки → Git). merge, rebase и stash не поддерживаются; неподдерживаемые флаги возвращают ошибку.
-        Python 3.13 доступен как beta: python3 script.py и python3 -c "код". Нет pip и компиляторов; ssl/sqlite3 включены.
-        Недоступны: node, npm, компиляторы, установка пакетов. Не пытайся их запускать.
+        Python 3.13: python3 script.py, python3 -c "код", pip install <пакет>. Устанавливаются только чистые Python-пакеты (без нативных расширений), в папку пользователя. ssl/sqlite3 включены.
+        Недоступны: node, npm, компиляторы; пакеты с нативными расширениями (numpy и подобные) не установить. Не пытайся их запускать.
         Для правок используй инструменты edit/write; для осмотра — read/list/grep/bash.
         Все пути — внутри рабочей папки. Не выходи за её пределы.
         Сначала изучи файлы, потом меняй. Делай минимальные аккуратные изменения.

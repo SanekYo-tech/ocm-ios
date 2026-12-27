@@ -64,6 +64,8 @@ final class ShellRunner: @unchecked Sendable {
     private static let environmentBuiltins: Set<String> = ["export", "unset", "set"]
     private static let pathBuiltins: Set<String> = ["cd", "pwd"]
     private static let pythonNames: Set<String> = ["python3", "python", "python3.13"]
+    /// The package installer of the embedded Python, `python3 -m pip` under its own name.
+    private static let pipNames: Set<String> = ["pip", "pip3"]
 
     private let lock = NSLock()
     private var waiting: [ShellJob] = []
@@ -303,6 +305,18 @@ final class ShellRunner: @unchecked Sendable {
         // a shell behind a pipe would reach ios_system's `dash`, which is not embedded.
         if command.hasPipe, let shell = ShellScript.atPipeEnd(of: command.textWithoutAssignments) {
             return ShellRunner.refuseShellScript(shell, output: output)
+        }
+
+        // `pip` is the package installer of the embedded Python: `python3 -m pip`.
+        if ShellRunner.pipNames.contains(name) {
+            let arguments = String(command.textWithoutAssignments.dropFirst(name.count))
+            var module = command
+            module.text = "python3 -m pip" + (arguments.isEmpty || arguments.hasPrefix(" ") ? "" : " ") + arguments
+            guard !plumbing else {
+                output.print("shell: \(name): pipes and redirects are not supported for python\n")
+                return ExitStatus.usage
+            }
+            return runShim(.python, command: module, context: context, job: job, output: output)
         }
 
         // python and git are the app's own implementations; they never go through ios_system.
@@ -741,7 +755,7 @@ final class ShellRunner: @unchecked Sendable {
         if appBuiltins.contains(name) || environmentBuiltins.contains(name) || ShellScript.names.contains(name) {
             return true
         }
-        if OCMGitIsCommand(name) || OCMPythonIsCommand(name) { return true }
+        if OCMGitIsCommand(name) || OCMPythonIsCommand(name) || pipNames.contains(name) { return true }
         return OCMShellHasCommand(name) == .available
     }
 
