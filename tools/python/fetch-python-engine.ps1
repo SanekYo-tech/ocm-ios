@@ -39,7 +39,8 @@ if (-not $Tag) {
         $Tag = "python-ios-static-$Cpython-$Run"
     } else {
         Write-Host "looking for the latest python-ios-static release of $Repo..."
-        $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=50" -Headers $headers
+        # curl.exe: a PowerShell whose .NET cannot connect to github.com still has it.
+        $releases = (& curl.exe -fsSL -H "User-Agent: ocm-python-engine" "https://api.github.com/repos/$Repo/releases?per_page=50" | ConvertFrom-Json)
         $latest = $releases | Where-Object { $_.tag_name -match "^python-ios-static-" } | Select-Object -First 1
         if (-not $latest) { throw "no python-ios-static-* release in $Repo; build one with workflow_dispatch on python-engine.yml" }
         $Tag = $latest.tag_name
@@ -53,7 +54,8 @@ function Get-Asset([string]$name) {
     $path = Join-Path $dir $name
     if (-not (Test-Path $path)) {
         Write-Host "downloading $name"
-        Invoke-WebRequest -Uri "$BaseUrl/$Tag/$name" -OutFile "$path.part" -Headers $headers
+        & curl.exe -fsSL --retry 3 -o "$path.part" "$BaseUrl/$Tag/$name"
+        if ($LASTEXITCODE -ne 0) { throw "download of $name failed (curl exit $LASTEXITCODE)" }
         Move-Item -Force "$path.part" $path
     }
     return $path

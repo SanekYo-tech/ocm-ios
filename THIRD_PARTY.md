@@ -72,9 +72,9 @@ and OpenSSL 3.5.10-1 (Apache License 2.0).
 
 ## Native Python packages (the wheelhouse)
 
-Seven packages are embedded with their binary modules as `PyExt_*.framework` bundles and
+Eight packages are embedded with their binary modules as `PyExt_*.framework` bundles and
 their package trees in `Resources/python/lib/python3.13/site-packages` (the release
-`wheels-ios-10` of this repository, built by `tools/python/build-wheels.sh` from the
+`wheels-ios-11` of this repository, built by `tools/python/build-wheels.sh` from the
 sources on PyPI):
 
 | Package | Version | License | Binary modules |
@@ -83,11 +83,13 @@ sources on PyPI):
 | lxml | 6.2.1 | BSD-3-Clause | `lxml.etree`, `lxml.objectify`, `lxml.builder`, `lxml._elementpath`, `lxml.html.diff`, `lxml.html._difflib`, `lxml.sax` |
 | msgpack | 1.2.4 | Apache-2.0 | `msgpack._cmsgpack` |
 | numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | `numpy._core.*`, `numpy.fft._pocketfft_umath`, `numpy.linalg.*`, `numpy.random.*` |
+| pyyaml (PyYAML) | 6.0.5 | MIT | `yaml._yaml` |
 | pillow (PIL) | 13.0.0 | MIT-CMU | `PIL._imaging`, `PIL._imagingcms`, `PIL._imagingft`, `PIL._imagingmath`, `PIL._imagingmorph`, `PIL._imagingtk`, `PIL._webp`, `PIL._avif` |
 | regex | 2026.12.28 | Apache-2.0 AND CNRI-Python | `regex._regex` |
 | ujson | 6.1.0 | BSD-3-Clause AND TCL | `ujson` |
 
-lxml's binary modules statically link libxml2 2.13.8 and libxslt 1.1.43 (MIT), built from
+pyyaml's binary module statically links libyaml 0.2.5 (MIT); lxml's statically link
+libxml2 2.13.8 and libxslt 1.1.43 (MIT), built from
 their sources; pillow's carry the image libraries of its PyPI wheel. `pycparser` 3.12
 (BSD-3-Clause), a pure-Python dependency of cffi, is embedded as well.
 

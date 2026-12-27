@@ -4,6 +4,7 @@ Native modules are frameworks in `Frameworks/`; the package trees are in `site-p
 
 | Package | Version | License | Binary modules |
 |---|---|---|---|
+| PyYAML | 6.0.5 | MIT | `yaml._yaml` |
 | cffi | 2.1.1 | MIT-0 | `_cffi_backend` |
 | lxml | 6.2.1 | BSD-3-Clause | `lxml._elementpath`, `lxml.builder`, `lxml.etree`, `lxml.html._difflib`, `lxml.html.diff`, `lxml.objectify`, `lxml.sax` |
 | msgpack | 1.2.4 | Apache-2.0 | `msgpack._cmsgpack` |

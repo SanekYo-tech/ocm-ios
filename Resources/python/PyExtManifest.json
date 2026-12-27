@@ -38,9 +38,17 @@
     "numpy.random.bit_generator": "Frameworks/PyExt_6157f38e7be3.framework/PyExt_6157f38e7be3",
     "numpy.random.mtrand": "Frameworks/PyExt_2500ac01595c.framework/PyExt_2500ac01595c",
     "regex._regex": "Frameworks/PyExt_ec43de68850b.framework/PyExt_ec43de68850b",
-    "ujson": "Frameworks/PyExt_781aa2f64ede.framework/PyExt_781aa2f64ede"
+    "ujson": "Frameworks/PyExt_781aa2f64ede.framework/PyExt_781aa2f64ede",
+    "yaml._yaml": "Frameworks/PyExt_7742d88848a1.framework/PyExt_7742d88848a1"
   },
   "packages": {
+    "PyYAML": {
+      "license": "MIT",
+      "modules": [
+        "yaml._yaml"
+      ],
+      "version": "6.0.5"
+    },
     "cffi": {
       "license": "MIT-0",
       "modules": [
