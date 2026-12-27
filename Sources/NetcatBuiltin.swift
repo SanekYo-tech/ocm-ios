@@ -50,7 +50,7 @@ enum NetcatBuiltin {
                 endOfFlags = true
                 continue
             }
-            var chars = Array(arg.dropFirst())
+            let chars = Array(arg.dropFirst())
             var j = 0
             while j < chars.count {
                 let c = chars[j]
