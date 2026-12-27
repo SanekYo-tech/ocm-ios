@@ -2,6 +2,7 @@
 #import <ios_system/ios_system.h>
 
 #include <errno.h>
+#include <execinfo.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -123,6 +124,57 @@ static NSString *OCMBashCommandLine(NSArray<NSString *> *argv) {
     }
     return line;
 }
+
+// MARK: - Crash diagnostics
+
+// ios_system installs its own SIGSEGV/SIGBUS handler whenever a command thread starts;
+// that handler ends the faulting thread with a single line ("segmentation fault"). The
+// handler here runs first, prints the faulting thread's frames, then hands over to the
+// handler that was installed before it, so nothing changes for the thread while the log
+// says where the fault happened.
+static struct sigaction gSavedCrashAction[2];
+static BOOL gSavedCrashActionValid[2] = {NO, NO};
+
+static void OCMBashCrashHandler(int signalNumber, siginfo_t *info, void *context) {
+    (void)context;
+    void *frames[64];
+    int count = backtrace(frames, 64);
+    dprintf(STDERR_FILENO, "[ocm-bash] signal %d at %p on thread %p, %d frames:\n",
+            signalNumber, info != NULL ? info->si_addr : NULL, (void *)pthread_self(), count);
+    backtrace_symbols_fd(frames, count, STDERR_FILENO);
+    int slot = signalNumber == SIGSEGV ? 0 : 1;
+    if (gSavedCrashActionValid[slot]) {
+        struct sigaction saved = gSavedCrashAction[slot];
+        if (!(saved.sa_flags & SA_SIGINFO) && saved.sa_handler != SIG_DFL
+            && saved.sa_handler != SIG_IGN && (void *)saved.sa_handler != (void *)OCMBashCrashHandler) {
+            saved.sa_handler(signalNumber);
+            return;
+        }
+    }
+    pthread_exit(NULL);
+}
+
+static void OCMBashArmCrashReporter(void) {
+    int signals[2] = {SIGSEGV, SIGBUS};
+    for (int slot = 0; slot < 2; slot++) {
+        struct sigaction ours, previous;
+        memset(&ours, 0, sizeof(ours));
+        ours.sa_sigaction = OCMBashCrashHandler;
+        sigemptyset(&ours.sa_mask);
+        ours.sa_flags = SA_SIGINFO;
+        if (sigaction(signals[slot], &ours, &previous) != 0) continue;
+        BOOL oursWasInstalled = !(previous.sa_flags & SA_SIGINFO)
+            && (void *)previous.sa_handler == (void *)OCMBashCrashHandler;
+        if (!oursWasInstalled) {
+            gSavedCrashAction[slot] = previous;
+            gSavedCrashActionValid[slot] = YES;
+        }
+    }
+}
+
+// The last step a spawn reached, for the log: the fault above prints the frames, and
+// these marks say which spawn it was.
+#define OCMBashTrace(...) NSLog(@"[ocm-bash] " __VA_ARGS__)
 
 // MARK: - Streams and environment
 
@@ -274,6 +326,7 @@ static void OCMBashApplyEnvironment(pid_t pid, NSDictionary<NSString *, NSString
         return cached;
     }
     [_lock unlock];
+    OCMBashArmCrashReporter();
 
     NSDate *stopStarted = nil;
     NSDate *nudgedAt = nil;
@@ -336,6 +389,7 @@ static void OCMBashApplyEnvironment(pid_t pid, NSDictionary<NSString *, NSString
         [gBashSpawnLock unlock];
     }
     int status = ios_getCommandStatus();
+    OCMBashTrace(@"wait pid %d: ended, status %d", _processID, status);
     int stop = atomic_load(&_stopSignal);
     int32_t raw = stop != 0 ? stop : (((int32_t)status & 0xFF) << 8);
 
@@ -367,6 +421,8 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
                                    int32_t standardError) {
     if (argv.count == 0 || argv[0].length == 0) return nil;
     OCMBashSetup();
+    OCMBashArmCrashReporter();
+    OCMBashTrace(@"spawn '%@' on thread %p", argv[0], (void *)pthread_self());
     NSString *commandLine = OCMBashCommandLine(argv);
     NSDictionary<NSString *, NSString *> *wanted = OCMBashParseEnvironment(environment);
     FILE *input = OCMBashStreamForDescriptor(standardInput, "rb", "rb");
@@ -381,16 +437,21 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
 
     // A command that was given up on may still be inside its cleanup; ios_fork would spin on
     // the cleanup counter without a bound.
+    OCMBashTrace(@"spawn '%@': streams ready, cleanup counter %d", argv[0], cleanup_counter);
     (void)OCMBashCleanupSettled();
     [gBashSpawnLock lock];
     uint32_t slot = atomic_fetch_add(&gBashSessionCounter, 2u);
     const void *session = (const void *)(uintptr_t)slot;
     ios_switchSession(session);
+    OCMBashTrace(@"spawn '%@': session %u selected", argv[0], slot);
     ios_IsMainThread(false);
     if (directory.length > 0) {
         ios_setDirectoryURL([NSURL fileURLWithPath:directory isDirectory:YES]);
     }
+    OCMBashTrace(@"spawn '%@': directory set, forking", argv[0]);
     pid_t pid = ios_fork();
+    OCMBashTrace(@"spawn '%@': forked pid %d, current pid %d, thread slot %ld", argv[0], pid,
+                 ios_currentPid(), (intptr_t)ios_getThreadId(pid));
     if (pid <= 0) {
         ios_closeSession(session);
         [gBashSpawnLock unlock];
@@ -400,6 +461,7 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
         return nil;
     }
     OCMBashApplyEnvironment(pid, wanted);
+    OCMBashTrace(@"spawn '%@': environment applied, current pid %d", argv[0], ios_currentPid());
     // The command's streams are its own thread-local ones; the session keeps the process
     // stdio as its streams on purpose. ios_isatty(fd) answers "terminal" exactly when a
     // command stream is the session's stream (fileno(thread_stdout) == fileno(session->stdout)):
@@ -413,8 +475,10 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
     // session had no thread yet (it is "the last thread", cleared by the command's cleanup).
     // Reading it right here, on the thread that has this session selected, names our thread.
     pthread_t previousLast = ios_getLastThreadId();
+    OCMBashTrace(@"spawn '%@': calling ios_system", argv[0]);
     int result = ios_system(commandLine.UTF8String ?: "");
     pthread_t last = ios_getLastThreadId();
+    OCMBashTrace(@"spawn '%@': ios_system returned %d, last thread %ld", argv[0], result, (intptr_t)last);
     pthread_t thread = (last != previousLast && (intptr_t)last > 0) ? last : 0;
     // Only this thread's thread-local pointers are cleared; the session keeps its streams.
     thread_stdin = NULL;
