@@ -210,7 +210,7 @@ final class ShellRunner: @unchecked Sendable {
             }
         } catch let error as ShellSyntaxError {
             // Nothing has run: the whole script is refused.
-            output.print(error.message + "\n")
+            output.error(error.message + "\n")
             code = ExitStatus.usage
         } catch let exit as ShellExit {
             code = exit.status
@@ -292,14 +292,119 @@ final class ShellRunner: @unchecked Sendable {
 
     private enum ShimRoute { case none, python, git }
 
+    /// How deep command substitutions may nest before the shell refuses.
+    private static let maximumSubstitutionDepth = 16
+
+    /// Thrown by `expand` when substitutions nest further than `maximumSubstitutionDepth`.
+    private struct SubstitutionNesting: Error {}
+
+    /// What replacing the substitutions of a command led to.
+    private enum Expansion {
+        /// The command with its substitutions replaced.
+        case command(ShellCommand)
+        /// Nothing was replaced: the text runs as it is.
+        case unchanged
+        /// A substitution failed; the status is the command's.
+        case failed(Int32)
+    }
+
     /// Runs one command of a script and returns its status; its output goes through `output`.
+    ///
+    /// `$(…)`, `` `…` `` and `$((…))` are replaced before anything reads the words, and the
+    /// result is run as the command. `depth` counts the command substitutions and nested
+    /// scripts this command sits in.
     private func execute(_ command: ShellCommand, context: inout ShellContext, job: ShellJob,
-                         output: JobOutput) throws -> Int32 {
+                         output: JobOutput, depth: Int = 0) throws -> Int32 {
         if command.hasBackground {
             // A command that outlives the call would keep writing into pipes that are gone.
-            output.print("shell: background commands (&) are not supported\n")
+            output.error("shell: background commands (&) are not supported\n")
             return ExitStatus.usage
         }
+        if command.text.contains("$(") || command.text.contains("`") {
+            switch try expand(command, context: &context, job: job, output: output, depth: depth) {
+            case .command(let expanded):
+                return try execute(expanded, context: &context, job: job, output: output, depth: depth)
+            case .failed(let status):
+                return status
+            case .unchanged:
+                break
+            }
+        }
+        return try runPlain(command, context: &context, job: job, output: output, depth: depth)
+    }
+
+    /// Replaces the `$(…)`, `` `…` `` and `$((…))` of `command`.
+    ///
+    /// A nested script runs on a copy of the context (as `sh -c` does) with its standard
+    /// output captured; arithmetic is evaluated with the current variables, the command's
+    /// `NAME=value` words included. The expanded text is tokenized again and must be one
+    /// command (the results are quoted as data, so it always is), which is what runs. A
+    /// command that is left empty (`$(false)` alone) ends with the substitution's status.
+    private func expand(_ command: ShellCommand, context: inout ShellContext, job: ShellJob,
+                        output: JobOutput, depth: Int) throws -> Expansion {
+        var lastStatus = ExitStatus.ok
+        let text: String
+        do {
+            text = try ShellRunner.withAssignments(command, context: &context) { context in
+                Result {
+                    try Substitution.expand(command.text, command: { script in
+                        guard depth < ShellRunner.maximumSubstitutionDepth else { throw SubstitutionNesting() }
+                        let captured = self.capture(script, context: context, job: job, output: output,
+                                                    depth: depth + 1)
+                        lastStatus = captured.status
+                        return captured.text
+                    }, arithmetic: { expression in
+                        try ShellArithmetic.evaluate(expression) { name in context.environment.expand(name) }
+                    })
+                }
+            }.get()
+        } catch let failure as ShellArithmetic.Failure {
+            // Bash's words, with this shell's name in place of its own.
+            output.error("shell: \(failure.message)\n")
+            return .failed(ExitStatus.general)
+        } catch is SubstitutionNesting {
+            output.error("shell: command substitutions are nested more than "
+                         + "\(ShellRunner.maximumSubstitutionDepth) levels deep\n")
+            return .failed(ExitStatus.usage)
+        } catch let error as ShellSyntaxError {
+            output.error("shell: \(error.message)\n")
+            return .failed(ExitStatus.usage)
+        }
+        guard text != command.text else { return .unchanged }
+
+        let tokens: [ShellToken]
+        do {
+            tokens = try ScriptTokenizer.tokenize(text, heredocBodies: command.stdin.map { [$0] } ?? [])
+        } catch let error as ShellSyntaxError {
+            output.error("shell: \(error.message)\n")
+            return .failed(ExitStatus.usage)
+        }
+        guard case .command(var expanded)? = tokens.first else {
+            // Nothing is left of the command: the substitution's status is the command's.
+            return .failed(lastStatus)
+        }
+        guard tokens.count == 1 else {
+            output.error("shell: a command substitution produced more than one command\n")
+            return .failed(ExitStatus.usage)
+        }
+        if expanded.stdin == nil { expanded.stdin = command.stdin }
+        return .command(expanded)
+    }
+
+    /// Runs `script` on a copy of `context` as a command substitution: what it prints on
+    /// standard output is returned (bounded, as all output is) and nothing of it is streamed
+    /// live; its error output still reaches `output`, as a terminal would show it.
+    private func capture(_ script: String, context: ShellContext, job: ShellJob, output: JobOutput,
+                         depth: Int) -> (text: String, status: Int32) {
+        let sink = JobOutput(onOutput: nil, diagnostics: output)
+        var subshell = context
+        let status = runScript(script, context: &subshell, job: job, output: sink, depth: depth)
+        return (sink.finish(), status)
+    }
+
+    /// Runs a command whose words are final.
+    private func runPlain(_ command: ShellCommand, context: inout ShellContext, job: ShellJob,
+                          output: JobOutput, depth: Int) throws -> Int32 {
         let name = command.name
         let plumbing = command.hasPipe || command.hasRedirect
 
@@ -308,28 +413,26 @@ final class ShellRunner: @unchecked Sendable {
         if command.hasPipe, let shell = ShellScript.atPipeEnd(of: command.textWithoutAssignments) {
             return ShellRunner.refuseShellScript(shell, output: output)
         }
+        // A pipe whose right side is a shim (`cat notes.txt | python3 count.py`): ios_system
+        // cannot run the shim, so the stage before it runs here with its output captured, and
+        // the shim reads that text as its standard input.
+        if command.hasPipe, let split = ShellRunner.pipeIntoShim(command.textWithoutAssignments) {
+            return try runPipeIntoShim(split.left, split.right, command: command, context: &context,
+                                       job: job, output: output, depth: depth)
+        }
 
         // `pip` is the package installer of the embedded Python: `python3 -m pip`.
         if ShellRunner.pipNames.contains(name) {
             let arguments = String(command.textWithoutAssignments.dropFirst(name.count))
             var module = command
             module.text = "python3 -m pip" + (arguments.isEmpty || arguments.hasPrefix(" ") ? "" : " ") + arguments
-            guard !plumbing else {
-                output.print("shell: \(name): pipes and redirects are not supported for python\n")
-                return ExitStatus.usage
-            }
-            return runShim(.python, command: module, context: context, job: job, output: output)
+            return try runShim(.python, command: module, context: &context, job: job, output: output, depth: depth)
         }
 
         // python and git are the app's own implementations; they never go through ios_system.
         let route = ShellRunner.shimRoute(command)
         if route != .none {
-            guard !plumbing else {
-                let what = route == .python ? "python" : "git"
-                output.print("shell: \(name): pipes and redirects are not supported for \(what)\n")
-                return ExitStatus.usage
-            }
-            return runShim(route, command: command, context: context, job: job, output: output)
+            return try runShim(route, command: command, context: &context, job: job, output: output, depth: depth)
         }
 
         if !plumbing, ShellRunner.environmentBuiltins.contains(name) {
@@ -368,8 +471,14 @@ final class ShellRunner: @unchecked Sendable {
         if ShellScript.names.contains(name) {
             guard !plumbing else { return ShellRunner.refuseShellScript(name, output: output) }
             return ShellRunner.withAssignments(command, context: &context) { context in
-                runShellScript(command, name: name, context: &context, job: job, output: output)
+                runShellScript(command, name: name, context: &context, job: job, output: output, depth: depth)
             }
+        }
+        // A stage of a pipe that carries text (`git log | cut -c1-7`): the shell's own
+        // implementation of a command cannot read standard input, so the external command
+        // runs in its place when there is one.
+        if command.stdin != nil, !ShellScript.names.contains(name), OCMShellHasCommand(name) == .available {
+            return runExternal(command, context: context, job: job, output: output)
         }
         if Builtins.canHandle(command) {
             return try runBuiltin(command, context: &context, output: output)
@@ -378,6 +487,49 @@ final class ShellRunner: @unchecked Sendable {
             return status
         }
         return runExternal(command, context: context, job: job, output: output)
+    }
+
+    /// A pipeline whose right side is a shim and whose left side is one stage without a
+    /// redirect: the two sides of that pipe. `nil` for every other pipeline. (`ShimPlumbing`
+    /// cuts at the first `|` outside quotes, so the left side is a single command.)
+    private static func pipeIntoShim(_ text: String) -> (left: String, right: String)? {
+        guard case .success(let parts) = ShimPlumbing.split(text), let right = parts.pipeTo,
+              parts.output == nil,
+              let tokens = try? ScriptTokenizer.tokenize(right),
+              case .command(let reader)? = tokens.first,
+              ShellRunner.shimRoute(reader) != .none || ShellRunner.pipNames.contains(reader.name) else {
+            return nil
+        }
+        return (parts.command, right)
+    }
+
+    /// The stage before the shim runs with its standard output captured, as a subshell; the
+    /// shim reads that text as its standard input. The status is the shim's.
+    private func runPipeIntoShim(_ left: String, _ right: String, command: ShellCommand,
+                                 context: inout ShellContext, job: ShellJob, output: JobOutput,
+                                 depth: Int) throws -> Int32 {
+        let tokens: [ShellToken]
+        do {
+            tokens = try ScriptTokenizer.tokenize(left, heredocBodies: command.stdin.map { [$0] } ?? [])
+        } catch let error as ShellSyntaxError {
+            output.error("shell: \(error.message)\n")
+            return ExitStatus.usage
+        }
+        guard tokens.count == 1, case .command(var producer)? = tokens.first else {
+            output.error("shell: \(command.name): nothing useful precedes the pipe into it\n")
+            return ExitStatus.usage
+        }
+        if producer.stdin == nil { producer.stdin = command.stdin }
+        var stage = context
+        let sink = JobOutput(onOutput: nil, diagnostics: output)
+        _ = try execute(producer, context: &stage, job: job, output: sink, depth: depth)
+        guard case .command(var reader)? = try ScriptTokenizer.tokenize(right).first else {
+            output.error("shell: \(command.name): nothing follows `|`\n")
+            return ExitStatus.usage
+        }
+        reader.stdin = sink.finish()
+        var readerContext = context
+        return try execute(reader, context: &readerContext, job: job, output: output, depth: depth)
     }
 
     private static func shimRoute(_ command: ShellCommand) -> ShimRoute {
@@ -402,7 +554,12 @@ final class ShellRunner: @unchecked Sendable {
                 ?? BuiltinResult(status: ExitStatus.notFound, output: "shell: \(command.name): command not found\n",
                                  stdoutOnly: false)
         }
-        output.print(OutputPolicy.normalize(result.output))
+        let text = OutputPolicy.normalize(result.output)
+        if result.stdoutOnly {
+            output.print(text)
+        } else {
+            output.error(text)
+        }
         if result.shouldExit {
             throw ShellExit(status: result.status)
         }
@@ -417,7 +574,12 @@ final class ShellRunner: @unchecked Sendable {
         let argv = ShellRunner.rebasingPaths(arguments, workspacePath: context.workspace.path)
         guard LsBuiltin.isSupported(argv) else { return nil }
         let result = LsBuiltin.run(argv, context: &context)
-        output.print(OutputPolicy.normalize(result.output))
+        let text = OutputPolicy.normalize(result.output)
+        if result.stdoutOnly {
+            output.print(text)
+        } else {
+            output.error(text)
+        }
         return result.status
     }
 
@@ -494,7 +656,12 @@ final class ShellRunner: @unchecked Sendable {
                 return ShellRunner.runSet(arguments, context: context)
             }
         }
-        output.print(text)
+        // A listing is output, a complaint (`export: \`x': not a valid identifier`) is error output.
+        if status == ExitStatus.ok {
+            output.print(text)
+        } else {
+            output.error(text)
+        }
         return status
     }
 
@@ -587,11 +754,11 @@ final class ShellRunner: @unchecked Sendable {
                           output: JobOutput) -> Int32 {
         let arguments = context.arguments(command.textWithoutAssignments).dropFirst()
         guard let first = arguments.first, let seconds = Double(first), seconds.isFinite, seconds >= 0 else {
-            output.print("usage: sleep number_of_seconds\n")
+            output.error("usage: sleep number_of_seconds\n")
             return ExitStatus.usage
         }
         guard arguments.count == 1 else {
-            output.print("sleep: too many arguments\n")
+            output.error("sleep: too many arguments\n")
             return ExitStatus.usage
         }
         let end = Date(timeIntervalSinceNow: min(seconds, 86_400))
@@ -631,13 +798,13 @@ final class ShellRunner: @unchecked Sendable {
                                output: JobOutput) -> Int32 {
         let spelled = follow.file.hasPrefix("/") ? follow.file : context.cwd.path + "/" + follow.file
         guard let url = AgentPaths.resolve(spelled) else {
-            output.print("tail: \(follow.file): No such file or directory\n")
+            output.error("tail: \(follow.file): No such file or directory\n")
             return ExitStatus.notFound
         }
         let path = url.path
         var descriptor = open(path, O_RDONLY)
         if descriptor < 0 {
-            output.print("tail: \(follow.file): \(String(cString: strerror(errno)))\n")
+            output.error("tail: \(follow.file): \(String(cString: strerror(errno)))\n")
             return ExitStatus.general
         }
         defer { if descriptor >= 0 { close(descriptor) } }
@@ -706,57 +873,60 @@ final class ShellRunner: @unchecked Sendable {
 
     /// Why a shell script cannot be combined with a pipe or a redirect, and what to do instead.
     static func refuseShellScript(_ name: String, output: JobOutput) -> Int32 {
-        output.print("shell: \(name): pipes and redirects are not supported around a shell script; "
+        output.error("shell: \(name): pipes and redirects are not supported around a shell script; "
                      + "use `\(name) file.sh` or `\(name) -c \"…\"`\n")
         return ExitStatus.usage
     }
 
     /// `sh`, `bash`, `dash` and `zsh`: the script named on the command line, run on this shell.
     private func runShellScript(_ command: ShellCommand, name: String, context: inout ShellContext,
-                                job: ShellJob, output: JobOutput) -> Int32 {
+                                job: ShellJob, output: JobOutput, depth: Int) -> Int32 {
         let argv = context.arguments(command.textWithoutAssignments, expandTilde: true)
         let shell = argv.first ?? name
         switch ShellScript.parse(argv) {
         case .inline(let script):
-            return runScript(script, context: &context, job: job, output: output)
+            return runScript(script, context: &context, job: job, output: output, depth: depth)
         case .file(let path):
             // Relative to the job's directory; the sandbox gate is the same as for every path.
             let spelled = path.hasPrefix("/") ? path : context.cwd.path + "/" + path
             guard let url = AgentPaths.resolve(spelled),
                   let script = try? String(contentsOf: url, encoding: .utf8) else {
-                output.print("\(shell): \(path): No such file or cannot be read\n")
+                output.error("\(shell): \(path): No such file or cannot be read\n")
                 return ExitStatus.notFound
             }
-            return runScript(script, context: &context, job: job, output: output)
+            return runScript(script, context: &context, job: job, output: output, depth: depth)
         case .interactive:
-            output.print("shell: \(shell): an interactive shell is not supported; give it a script file or -c \"…\"\n")
+            output.error("shell: \(shell): an interactive shell is not supported; give it a script file or -c \"…\"\n")
             return ExitStatus.usage
         case .missingScript:
-            output.print("shell: \(shell): -c needs a script\n")
+            output.error("shell: \(shell): -c needs a script\n")
             return ExitStatus.usage
         }
     }
 
     /// Runs `script` on a copy of `context`, as a subshell: the directory and the variables it
     /// changes stay inside. Its exit status becomes the caller's `$?`.
+    ///
+    /// `depth` is that of the script the call comes from, so that substitutions inside this
+    /// script count towards the nesting limit like any other.
     private func runScript(_ script: String, context: inout ShellContext, job: ShellJob,
-                           output: JobOutput) -> Int32 {
+                           output: JobOutput, depth: Int) -> Int32 {
         var subshell = context
         var status = ExitStatus.ok
         do {
             let tokens = try ScriptTokenizer.tokenize(script)
             status = try ExecutionPlan.run(tokens, state: job.state) { command in
-                let cmdStatus = try self.execute(command, context: &subshell, job: job, output: output)
+                let cmdStatus = try self.execute(command, context: &subshell, job: job, output: output, depth: depth)
                 subshell.environment.lastStatus = cmdStatus
                 return cmdStatus
             }
         } catch let error as ShellSyntaxError {
-            output.print("shell: \(error.message)\n")
+            output.error("shell: \(error.message)\n")
             status = ExitStatus.usage
         } catch let exit as ShellExit {
             status = exit.status
         } catch {
-            output.print("shell: \(error.localizedDescription)\n")
+            output.error("shell: \(error.localizedDescription)\n")
             status = ExitStatus.general
         }
         context.environment.lastStatus = status
@@ -775,24 +945,105 @@ final class ShellRunner: @unchecked Sendable {
 
     // MARK: shims
 
-    private func runShim(_ route: ShimRoute, command: ShellCommand, context: ShellContext,
-                         job: ShellJob, output: JobOutput) -> Int32 {
-        let text = command.textWithoutAssignments
-        let cwd = context.cwd.path
+    /// `git` and `python3` through their shims.
+    ///
+    /// A shim returns what the command printed as one text, so a pipe or an output redirect
+    /// is done here (`ShimPlumbing`): the right side of the pipe reads that text as its
+    /// standard input, `> file` and `>> file` write it into a file of the workspace, and
+    /// `2>&1` changes nothing since error output is already in that text. The status is the
+    /// reader's when there is one, the command's otherwise.
+    private func runShim(_ route: ShimRoute, command: ShellCommand, context: inout ShellContext,
+                         job: ShellJob, output: JobOutput, depth: Int) throws -> Int32 {
+        let parts: ShimPlumbing.Parts
+        switch ShimPlumbing.split(command.textWithoutAssignments) {
+        case .success(let parsed):
+            parts = parsed
+        case .failure:
+            // The forms this shell cannot give a shim (`<`, `2>/dev/null`, `|&`, …).
+            let what = route == .python ? "python" : "git"
+            output.error("shell: \(command.name): pipes and redirects are not supported for \(what)\n")
+            return ExitStatus.usage
+        }
+        let result = ShellRunner.runShimText(route, parts.command, cwd: context.cwd.path, job: job,
+                                            input: command.stdin)
+        guard parts.pipeTo != nil || parts.output != nil else {
+            // The shim returns everything at once; the caller's stream still gets it as one chunk.
+            output.print(OutputPolicy.normalize(result.text))
+            return result.status
+        }
+        if let redirect = parts.output {
+            if let failure = ShellRunner.writeCaptured(result.text, to: redirect, context: context) {
+                output.error(failure)
+                return ExitStatus.general
+            }
+        }
+        guard let right = parts.pipeTo else { return result.status }
+        // A redirect before the pipe takes the output, as it does in bash: the reader gets nothing.
+        let stdin = parts.output == nil ? result.text : ""
+        guard case .command(var reader)? = try ScriptTokenizer.tokenize(right).first else {
+            output.error("shell: \(command.name): nothing follows `|`\n")
+            return ExitStatus.usage
+        }
+        reader.stdin = stdin
+        // The reader is a stage of a pipeline: what it changes stays in it, as in a subshell.
+        var stage = context
+        return try execute(reader, context: &stage, job: job, output: output, depth: depth)
+    }
+
+    /// The shim's text and status for `command`, which must be free of plumbing.
+    private static func runShimText(_ route: ShimRoute, _ command: String, cwd: String,
+                                    job: ShellJob, input: String?) -> (text: String, status: Int32) {
         job.setExecutorActive(true)
-        let result: String
+        let text: String
         let status: Int32
         if route == .python {
-            result = OCMPythonRun(text, cwd)
+            // The text of a pipe into the script is its standard input; git reads none.
+            text = input.map { OCMPythonRunWithInput(command, cwd, $0) } ?? OCMPythonRun(command, cwd)
             status = Int32(OCMPythonLastExit())
         } else {
-            result = OCMGitRun(text, cwd)
+            text = OCMGitRun(command, cwd)
             status = Int32(OCMGitLastExit())
         }
         job.setExecutorActive(false)
-        // The shim returns everything at once; the caller's stream still gets it as one chunk.
-        output.print(OutputPolicy.normalize(result))
-        return status
+        return (text, status)
+    }
+
+    /// Writes captured output to the file of `> file` (created or truncated) or `>> file`
+    /// (appended to), through the sandbox gate like every other path. `nil` when written;
+    /// otherwise the message, in the words the C library uses.
+    private static func writeCaptured(_ text: String, to redirect: ShimPlumbing.OutputRedirect,
+                                      context: ShellContext) -> String? {
+        let name: String
+        let appending: Bool
+        switch redirect {
+        case .create(let file):
+            name = file
+            appending = false
+        case .append(let file):
+            name = file
+            appending = true
+        }
+        let spelled = name.hasPrefix("/") ? name : context.cwd.path + "/" + name
+        guard let url = AgentPaths.resolve(spelled) else {
+            return "shell: \(name): outside the workspace\n"
+        }
+        let flags: Int32 = O_WRONLY | O_CREAT | (appending ? O_APPEND : O_TRUNC)
+        let descriptor = open(url.path, flags, mode_t(0o644))
+        guard descriptor >= 0 else {
+            return "shell: \(name): \(String(cString: strerror(errno)))\n"
+        }
+        defer { close(descriptor) }
+        var bytes = Array(text.utf8)
+        while !bytes.isEmpty {
+            let written = bytes.withUnsafeBytes { buffer in
+                write(descriptor, buffer.baseAddress, buffer.count)
+            }
+            guard written > 0 else {
+                return "shell: \(name): \(String(cString: strerror(errno)))\n"
+            }
+            bytes.removeFirst(written)
+        }
+        return nil
     }
 
     // MARK: external commands
@@ -802,15 +1053,15 @@ final class ShellRunner: @unchecked Sendable {
         let name = command.name
         switch OCMShellHasCommand(name) {
         case .missing:
-            output.print("shell: \(name): command not found\n")
+            output.error("shell: \(name): command not found\n")
             return ExitStatus.notFound
         case .unavailable:
-            output.print("shell: \(name): is not available on this device\n")
+            output.error("shell: \(name): is not available on this device\n")
             return ExitStatus.notFound
         case .available:
             break
         @unknown default:
-            output.print("shell: \(name): command not found\n")
+            output.error("shell: \(name): command not found\n")
             return ExitStatus.notFound
         }
         // `NAME=value` words are exported for this command only (ios_system gives it its own table).
@@ -818,20 +1069,26 @@ final class ShellRunner: @unchecked Sendable {
             [assignment.name, WordSplitter.argv(assignment.value, environment: context.environment).first ?? ""]
         }
         let stream = ChunkStream(output: output)
+        let errorStream = ChunkStream(output: output, isError: true)
         job.setExecutorActive(true)
         let result = OCMRunCommand(command.textWithoutAssignments, context.cwd.path, assignments,
                                    command.stdin.map { Data($0.utf8) },
                                    { job.wantsKill() },
-                                   { data, _ in stream.feed(data) })
+                                   { data, isError in
+                                       (isError ? errorStream : stream).feed(data)
+                                   })
         job.setExecutorActive(false)
         if result.abandoned { job.noteAbandoned() }
         if result.killed { return ExitStatus.killed }
         if let failure = result.failure {
-            output.print(failure)
+            output.error(failure)
             return result.exitCode
         }
-        // The caller already saw these bytes live through the stream; keep them for the result only.
-        output.record(ShellRunner.text(from: result))
+        // The caller already saw these bytes live through the stream; keep them for the result
+        // only. A capture has kept the standard output as it arrived and lets the error output pass.
+        if !output.isCapturing {
+            output.record(ShellRunner.text(from: result))
+        }
         return result.exitCode
     }
 
@@ -859,27 +1116,66 @@ final class ShellRunner: @unchecked Sendable {
 // MARK: - Output
 
 /// Collects what a script printed. Text can also be forwarded as it arrives, for a live view.
+///
+/// Error output is kept apart from standard output only where it matters: when this sink
+/// captures standard output for a command substitution (`diagnostics`), error output and the
+/// shell's own messages go to the capturing script's sink instead, as a terminal would show
+/// them, and never become the captured words.
 final class JobOutput: @unchecked Sendable {
     private static let head = 64_000
     private static let tail = 256_000
 
     private let lock = NSLock()
     private let onOutput: (@Sendable (String) -> Void)?
+    /// The sink of the script that captures this one's standard output, if any.
+    private let diagnostics: JobOutput?
     private var text = ""
     private var estimatedCount = 0
     private var closed = false
 
-    init(onOutput: (@Sendable (String) -> Void)?) {
+    init(onOutput: (@Sendable (String) -> Void)?, diagnostics: JobOutput? = nil) {
         self.onOutput = onOutput
+        self.diagnostics = diagnostics
     }
 
-    /// Forwards text that is already accounted for elsewhere (live bytes of an external command).
+    /// `true` while this sink keeps standard output for a command substitution.
+    var isCapturing: Bool { diagnostics != nil }
+
+    /// Forwards text that is already accounted for elsewhere (live bytes of an external
+    /// command's standard output). A capturing sink has no live view and keeps them instead,
+    /// since its result is all the caller will see.
     func stream(_ chunk: String) {
-        guard !chunk.isEmpty, let onOutput else { return }
+        guard !chunk.isEmpty else { return }
+        if isCapturing {
+            record(chunk)
+            return
+        }
         lock.lock()
         let open = !closed
         lock.unlock()
-        if open { onOutput(chunk) }
+        if open { onOutput?(chunk) }
+    }
+
+    /// Live bytes of an external command's standard error: streamed like its output, except by
+    /// a capturing sink, which passes them up the chain of captures to the script that captures.
+    func streamError(_ chunk: String) {
+        guard !chunk.isEmpty else { return }
+        if diagnostics != nil {
+            error(chunk)
+        } else {
+            stream(chunk)
+        }
+    }
+
+    /// Error output of this shell's own making (a builtin's complaint, a refusal), and what
+    /// a deeper capture passes up: never captured, shown by the first sink that is not
+    /// capturing — which accumulates it and forwards it live, as a terminal would show it.
+    func error(_ piece: String) {
+        if let diagnostics {
+            diagnostics.error(piece)
+        } else {
+            print(piece)
+        }
     }
 
     /// Adds a command's output to the script output and forwards it.
@@ -929,9 +1225,12 @@ final class ChunkStream: @unchecked Sendable {
     private let lock = NSLock()
     private var pending: [UInt8] = []
     private let output: JobOutput
+    /// `true` for the command's standard error.
+    private let isError: Bool
 
-    init(output: JobOutput) {
+    init(output: JobOutput, isError: Bool = false) {
         self.output = output
+        self.isError = isError
     }
 
     func feed(_ data: Data) {
@@ -948,7 +1247,11 @@ final class ChunkStream: @unchecked Sendable {
             pending.removeFirst(complete)
         }
         lock.unlock()
-        output.stream(text)
+        if isError {
+            output.streamError(text)
+        } else {
+            output.stream(text)
+        }
     }
 
     /// How many bytes at the start of `bytes` end on a UTF-8 character boundary.

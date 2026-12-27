@@ -63,6 +63,7 @@ static atomic_int gCancelDelivered = 0;  // the helper planted KeyboardInterrupt
 @interface OCMJob : NSObject
 @property (copy) NSString *command;
 @property (copy) NSString *cwd;
+@property (copy) NSString *input;   // the text of a pipe into the script (nil: no standard input)
 @property (copy) NSString *result;
 @property (assign) int exitCode;
 @property (strong) dispatch_semaphore_t done;
@@ -703,7 +704,8 @@ static NSString *const kOCMPythonBootstrap =
     @"    _ocm_self._ocm_exit = _ocm_exit\n"
     @"    _ocm_self._ocm_interrupted = _ocm_interrupted\n";
 
-static NSString *bootstrapSource(OCMPyCommand *cmd, NSString *source, NSString *filename, NSString *path0) {
+static NSString *bootstrapSource(OCMPyCommand *cmd, NSString *source, NSString *filename, NSString *path0,
+                                  NSString *input) {
     // For -m CPython leaves the module name out of sys.argv; runpy replaces argv[0] with the module file.
     NSString *argv0 = cmd.script ?: (cmd.code ? @"-c" : @"-m");
     NSMutableArray<NSString *> *argv = [NSMutableArray arrayWithObject:argv0];
@@ -714,6 +716,13 @@ static NSString *bootstrapSource(OCMPyCommand *cmd, NSString *source, NSString *
     NSString *fileLines = @"";
     if (cmd.script) {
         fileLines = [NSString stringWithFormat:@"    _ocm_main.__file__ = %@\n    _ocm_main.__cached__ = None\n", pyLiteral(filename)];
+    }
+    if (input) {
+        // What a pipe into the script carries: its standard input until it reads past the text.
+        fileLines = [fileLines stringByAppendingFormat:
+                     @"    import io\n"
+                     @"    _ocm_restorers.append(lambda _c=sys.stdin: _ocm_restore_attr(sys, 'stdin', _c))\n"
+                     @"    sys.stdin = io.StringIO(%@)\n", pyLiteral(input)];
     }
     return [NSString stringWithFormat:kOCMPythonBootstrap,
             cmd.noBytecode ? @"True" : @"False",
@@ -982,7 +991,7 @@ static long readLongAttribute(void *object, const char *name, long fallback) {
 }
 
 // Interpreter thread only. Every exit path funnels through the single cleanup block.
-static NSString *runJob(NSString *command, NSString *cwd, int *exitOut) {
+static NSString *runJob(NSString *command, NSString *cwd, NSString *input, int *exitOut) {
     OCMPyCommand *cmd = nil;
     NSString *result = @"";
     NSString *workDir = nil;
@@ -1137,7 +1146,7 @@ static NSString *runJob(NSString *command, NSString *cwd, int *exitOut) {
     pSysSetObject("stdout", stream);
     pSysSetObject("stderr", stream);
 
-    bootstrap = bootstrapSource(cmd, source, filename, path0);
+    bootstrap = bootstrapSource(cmd, source, filename, path0, input);
     rc = pRunString(bootstrap.UTF8String);
 
     // Last moment at which the helper may inject: from here to PyGILState_Release() this thread
@@ -1214,7 +1223,7 @@ static void *interpreterMain(void *argument) {
         @autoreleasepool {
             int code = 1;
             OCMLog(@"python", [NSString stringWithFormat:@"job started: %@", OCMLogClip(job.command, 200)]);
-            NSString *result = runJob(job.command, job.cwd, &code);
+            NSString *result = runJob(job.command, job.cwd, job.input, &code);
             job.result = result ?: @"";
             job.exitCode = code;
             gExit = code;
@@ -1306,7 +1315,7 @@ void OCMPythonCancel(void) {
     });
 }
 
-NSString *OCMPythonRun(NSString *command, NSString *cwd) {
+static NSString *runPythonJob(NSString *command, NSString *cwd, NSString *input) {
     // The work always happens on the interpreter thread, never on the caller's. A caller on the
     // main thread cannot deadlock (the main thread touches no CPython state), but it does block
     // until the script finishes, is cancelled or fails -- run this from a background thread.
@@ -1320,6 +1329,7 @@ NSString *OCMPythonRun(NSString *command, NSString *cwd) {
     OCMJob *job = [[OCMJob alloc] init];
     job.command = command ?: @"";
     job.cwd = cwd ?: @"";
+    job.input = input;
     job.done = dispatch_semaphore_create(0);
     pthread_mutex_lock(&gJobMutex);
     if (gJobTail) gJobTail.next = job; else gJobHead = job;
@@ -1328,4 +1338,12 @@ NSString *OCMPythonRun(NSString *command, NSString *cwd) {
     pthread_mutex_unlock(&gJobMutex);
     dispatch_semaphore_wait(job.done, DISPATCH_TIME_FOREVER);
     return job.result ?: @"";
+}
+
+NSString *OCMPythonRun(NSString *command, NSString *cwd) {
+    return runPythonJob(command, cwd, nil);
+}
+
+NSString *OCMPythonRunWithInput(NSString *command, NSString *cwd, NSString *input) {
+    return runPythonJob(command, cwd, input);
 }

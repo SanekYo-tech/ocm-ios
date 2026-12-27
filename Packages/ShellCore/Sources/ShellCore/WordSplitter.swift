@@ -1,5 +1,8 @@
 /// Splits a command into words, removing quotes and applying `$…` expansion
 /// in a single pass (POSIX-style, no word splitting after expansion).
+///
+/// A `$(…)`, `` `…` `` or `$((…))` that is still in the text is kept as written:
+/// the runner expands it before the text gets here.
 public enum WordSplitter {
     /// Splits `text` into words. `wasQuoted` is `true` when any character of
     /// the word came from quotes or a backslash escape, which is how a caller
@@ -88,6 +91,12 @@ public enum WordSplitter {
                         i += 1
                         continue
                     }
+                    // `$(…)` and `` `…` `` inside double quotes are kept as a whole.
+                    if let end = Substitution.spanEnd(scalars, at: i) {
+                        value.append(contentsOf: scalars[i..<end])
+                        i = end
+                        continue
+                    }
                     if d == "$", let env = environment,
                        expand(scalars, at: &i, into: &value, environment: env) {
                         continue
@@ -108,6 +117,11 @@ public enum WordSplitter {
                     value.append(c)
                     i += 1
                 }
+                continue
+            }
+            if let end = Substitution.spanEnd(scalars, at: i) {
+                value.append(contentsOf: scalars[i..<end])
+                i = end
                 continue
             }
             if c == "$" {

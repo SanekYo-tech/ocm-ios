@@ -167,14 +167,76 @@ final class ScriptTokenizerTests: XCTestCase {
 
     // MARK: command substitution
 
-    func testCommandSubstitutionIsRejected() {
-        assertSyntaxError("echo \"$(grep \"a;b\" f)\" && ls", .unsupportedCommandSubstitution)
-        assertSyntaxError("echo $(ls)", .unsupportedCommandSubstitution)
-        assertSyntaxError("echo `ls`", .unsupportedCommandSubstitution)
-        assertSyntaxError("echo \"`ls`\"", .unsupportedCommandSubstitution)
-        assertSyntaxError("echo \"$(date)\"", .unsupportedCommandSubstitution)
-        XCTAssertEqual(ShellSyntaxError.unsupportedCommandSubstitution.message,
-                       "подстановка команд не поддерживается")
+    func testCommandSubstitutionStaysInsideTheWord() throws {
+        XCTAssertEqual(try texts("echo \"$(grep \"a;b\" f)\" && ls"), ["echo \"$(grep \"a;b\" f)\"", "ls"])
+        XCTAssertEqual(try texts("echo $(ls)"), ["echo $(ls)"])
+        XCTAssertEqual(try texts("echo `ls`"), ["echo `ls`"])
+        XCTAssertEqual(try texts("echo \"`ls`\""), ["echo \"`ls`\""])
+        XCTAssertEqual(try texts("echo \"$(date)\""), ["echo \"$(date)\""])
+        // Nothing inside is an operator of the command around it.
+        let piped = try commands("echo $(echo a | wc -l)")[0]
+        XCTAssertEqual(piped.text, "echo $(echo a | wc -l)")
+        XCTAssertFalse(piped.hasPipe)
+        XCTAssertFalse(piped.hasRedirect)
+        XCTAssertFalse(try commands("echo $(cat < f > g)")[0].hasRedirect)
+        XCTAssertEqual(try tokenize("echo $(echo a; echo b) && ls").count, 3)
+        XCTAssertEqual(try texts("echo $(echo a\necho b)\nls"), ["echo $(echo a\necho b)", "ls"])
+        // A `#` inside is no comment, and neither is a quote in it unbalanced.
+        XCTAssertEqual(try texts("echo $(echo a # b)"), ["echo $(echo a # b)"])
+        XCTAssertEqual(try texts("echo $(echo \"a)b\")"), ["echo $(echo \"a)b\")"])
+        XCTAssertEqual(try texts("echo $(echo ')')"), ["echo $(echo ')')"])
+    }
+
+    func testArithmeticStaysInsideTheWord() throws {
+        XCTAssertEqual(try texts("echo $((2+3*4))"), ["echo $((2+3*4))"])
+        XCTAssertEqual(try texts("echo pre$((1 + 2))post"), ["echo pre$((1 + 2))post"])
+        XCTAssertEqual(try texts("echo \"$((a))\" && ls"), ["echo \"$((a))\"", "ls"])
+        // `$((` is never `$(` followed by `(`: parentheses nest until `))`.
+        XCTAssertEqual(try texts("echo $(( (1+2) * 3 ))"), ["echo $(( (1+2) * 3 ))"])
+        XCTAssertEqual(try texts("echo $(( $(echo 1) + 2 ))"), ["echo $(( $(echo 1) + 2 ))"])
+        XCTAssertFalse(try commands("echo $((1 > 2))")[0].hasRedirect)
+    }
+
+    func testNestedSubstitutionsAndBackquotes() throws {
+        XCTAssertEqual(try texts("echo $(echo $(echo deep))"), ["echo $(echo $(echo deep))"])
+        XCTAssertEqual(try texts("echo \"$(echo \"a b\")\""), ["echo \"$(echo \"a b\")\""])
+        XCTAssertEqual(try texts("echo $(echo `echo x`)"), ["echo $(echo `echo x`)"])
+        // A backtick ends at the next unescaped one.
+        XCTAssertEqual(try texts("echo `echo \\`echo x\\``"), ["echo `echo \\`echo x\\``"])
+        XCTAssertEqual(try texts("echo \"a`echo b`c\""), ["echo \"a`echo b`c\""])
+        XCTAssertEqual(try texts("echo `echo ';'`"), ["echo `echo ';'`"])
+        XCTAssertEqual(try texts("echo $(echo \"'\")"), ["echo $(echo \"'\")"])
+        XCTAssertEqual(try commands("echo $(echo $(echo deep))").count, 1)
+    }
+
+    func testWordsAroundASubstitution() throws {
+        // The construct is one piece of a word, whatever whitespace it contains.
+        XCTAssertEqual(try commands("X=$(echo a b) cmd")[0].name, "cmd")
+        XCTAssertEqual(try commands("X=$(echo a b) cmd")[0].assignments.map(\.value), ["$(echo a b)"])
+        XCTAssertEqual(try commands("$(echo ls) -l")[0].name, "$(echo ls)")
+        XCTAssertEqual(try commands("echo $(echo a b)")[0].name, "echo")
+        XCTAssertEqual(try commands("X=\"$((1 + 2))\"")[0].assignments.map(\.value), ["\"$((1 + 2))\""])
+        // An operator outside still counts.
+        XCTAssertTrue(try commands("echo $(echo a) | wc")[0].hasPipe)
+        XCTAssertEqual(try texts("echo $(echo a) | wc"), ["echo $(echo a) | wc"])
+    }
+
+    func testUnterminatedSubstitution() {
+        assertSyntaxError("echo $(ls", .unterminatedSubstitution)
+        assertSyntaxError("echo `ls", .unterminatedSubstitution)
+        assertSyntaxError("echo \"$(ls\"", .unterminatedSubstitution)
+        assertSyntaxError("echo $((1 + 2", .unterminatedSubstitution)
+        assertSyntaxError("echo $(echo \"a)b", .unterminatedSubstitution)
+        assertSyntaxError("echo $(echo 'a)b", .unterminatedSubstitution)
+        assertSyntaxError("echo $(echo `x)", .unterminatedSubstitution)
+        XCTAssertEqual(ShellSyntaxError.unterminatedSubstitution.message,
+                       "незакрытая подстановка `$(…)` или `` `…` ``")
+    }
+
+    func testGroupingInsideASubstitutionIsForTheRunner() throws {
+        // The tokenizer only finds the end; whether `(echo a)` may run is decided when it does.
+        XCTAssertEqual(try texts("echo $( (echo a) )"), ["echo $( (echo a) )"])
+        assertSyntaxError("(echo a)", .unsupportedGrouping)
     }
 
     func testQuotedOrEscapedSubstitutionIsLiteral() throws {
@@ -256,6 +318,18 @@ final class ScriptTokenizerTests: XCTestCase {
         assertSyntaxError("cat <<EOF\nbody", .unterminatedHeredoc)
         assertSyntaxError("cat <<EOF", .unterminatedHeredoc)
         XCTAssertEqual(ShellSyntaxError.unterminatedHeredoc.message, "heredoc не закрыт")
+    }
+
+    /// A command expanded after it was tokenized comes back without the lines of its heredoc;
+    /// they are handed over instead, and the command is tokenized as before.
+    func testHeredocBodyReadEarlierIsReused() throws {
+        let tokens = try ScriptTokenizer.tokenize("cat <<EOF | grep x", heredocBodies: ["body\n"])
+        guard case .command(let command) = tokens[0] else { return XCTFail("expected a command, got \(tokens)") }
+        XCTAssertEqual(command.text, "cat <<EOF | grep x")
+        XCTAssertEqual(command.stdin, "body\n")
+        XCTAssertTrue(command.hasRedirect)
+        // Without a body to reuse, the lines that follow are read, as always.
+        XCTAssertEqual(try commands("cat <<EOF\nbody\nEOF")[0].stdin, "body\n")
     }
 
     // MARK: pipes, redirects, background

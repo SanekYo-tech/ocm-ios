@@ -108,7 +108,8 @@ public enum ShellToken: Sendable, Equatable {
 /// Syntax the tokenizer refuses before anything executes.
 public enum ShellSyntaxError: Error, Equatable, Sendable {
     case unterminatedQuote
-    case unsupportedCommandSubstitution
+    /// A `$(…)`, `` `…` `` or `$((…))` that never closes.
+    case unterminatedSubstitution
     case unsupportedGrouping
     case unterminatedHeredoc
 
@@ -117,8 +118,8 @@ public enum ShellSyntaxError: Error, Equatable, Sendable {
         switch self {
         case .unterminatedQuote:
             return "незакрытая кавычка"
-        case .unsupportedCommandSubstitution:
-            return "подстановка команд не поддерживается"
+        case .unterminatedSubstitution:
+            return "незакрытая подстановка `$(…)` или `` `…` ``"
         case .unsupportedGrouping:
             return "группировка команд не поддерживается"
         case .unterminatedHeredoc:
@@ -134,13 +135,18 @@ public enum ShellSyntaxError: Error, Equatable, Sendable {
 /// The tokenizer only decides where commands begin and end. It keeps each
 /// command's text verbatim (quotes included), records the pipe, redirect and
 /// background flags, attaches heredoc bodies, and splits off leading
-/// `NAME=value` words. Anything it cannot represent safely (`$(…)`, backticks,
-/// groups, unterminated quotes or heredocs) is an error, so that nothing
-/// executes.
+/// `NAME=value` words. A `$(…)`, `` `…` `` or `$((…))` is part of its word: the
+/// tokenizer steps over the whole construct, so nothing in it is read as an
+/// operator, and leaves it to the runner. Anything it cannot represent safely
+/// (groups, unterminated quotes, substitutions or heredocs) is an error, so
+/// that nothing executes.
 public enum ScriptTokenizer {
-    public static func tokenize(_ script: String) throws -> [ShellToken] {
+    /// `heredocBodies` are bodies an earlier tokenization of the same text already read
+    /// (a command that was expanded after it was tokenized): the n-th heredoc of
+    /// `script` takes the n-th of them instead of reading the lines that follow.
+    public static func tokenize(_ script: String, heredocBodies: [String] = []) throws -> [ShellToken] {
         var scanner = TokenScanner()
-        return try scanner.scan(script)
+        return try scanner.scan(script, heredocBodies: heredocBodies)
     }
 
     /// The command name, the leading assignment words of `text`, and where the
@@ -169,7 +175,8 @@ public enum ScriptTokenizer {
         let range: Range<String.Index>
     }
 
-    /// Quote-aware split into raw words (quotes and escapes preserved).
+    /// Quote-aware split into raw words (quotes and escapes preserved). A `$(…)`,
+    /// `` `…` `` or `$((…))` is one piece of its word, whatever it contains.
     static func rawWords(_ text: String) -> [Word] {
         let scalars = Array(text.unicodeScalars)
         var words: [Word] = []
@@ -195,6 +202,12 @@ public enum ScriptTokenizer {
                 start = i
             }
             if let active = quote {
+                // `$(…)` and `` `…` `` inside double quotes are stepped over as a whole.
+                if active == "\"", let end = Substitution.spanEnd(scalars, at: i) {
+                    current.append(contentsOf: scalars[i..<end])
+                    i = end
+                    continue
+                }
                 current.append(c)
                 if c == "\\", active == "\"", i + 1 < scalars.count {
                     current.append(scalars[i + 1])
@@ -215,6 +228,11 @@ public enum ScriptTokenizer {
                 current.append(c)
                 current.append(scalars[i + 1])
                 i += 2
+                continue
+            }
+            if let end = Substitution.spanEnd(scalars, at: i) {
+                current.append(contentsOf: scalars[i..<end])
+                i = end
                 continue
             }
             current.append(c)
@@ -266,9 +284,12 @@ private struct TokenScanner {
     private var hasBackground = false
     private var tokens: [ShellToken] = []
     private var heredocs: [PendingHeredoc] = []
+    /// Bodies of heredocs already read elsewhere, taken in order by `consumeHeredocs`.
+    private var preReadBodies: [String] = []
 
-    mutating func scan(_ script: String) throws -> [ShellToken] {
+    mutating func scan(_ script: String, heredocBodies: [String]) throws -> [ShellToken] {
         scalars = Array(script.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars)
+        preReadBodies = heredocBodies
         while index < scalars.count {
             let c = scalars[index]
             if let active = quote {
@@ -356,13 +377,12 @@ private struct TokenScanner {
                 } else {
                     append(c)
                 }
-            case "$":
-                if index + 1 < scalars.count, scalars[index + 1] == "(" {
-                    throw ShellSyntaxError.unsupportedCommandSubstitution
-                }
-                append(c)
+            case "$" where index + 1 < scalars.count && scalars[index + 1] == "(":
+                try appendSubstitution(Substitution.parenthesizedEnd(scalars, at: index))
             case "`":
-                throw ShellSyntaxError.unsupportedCommandSubstitution
+                try appendSubstitution(Substitution.backquoteEnd(scalars, at: index))
+            case "$":
+                append(c)
             case "(":
                 // Unquoted `(` is a group or a substitution unless it continues
                 // an escaped word (`echo \$(ls)`).
@@ -439,16 +459,28 @@ private struct TokenScanner {
             lastWasEscaped = false
             return
         }
-        if c == "`" {
-            throw ShellSyntaxError.unsupportedCommandSubstitution
-        }
-        if c == "$", index + 1 < scalars.count, scalars[index + 1] == "(" {
-            throw ShellSyntaxError.unsupportedCommandSubstitution
+        // `$(…)`, `` `…` `` and `$((…))` stay inside the quotes as a whole; one that never
+        // closes is an error, not a literal `$`.
+        if c == "`" || (c == "$" && index + 1 < scalars.count && scalars[index + 1] == "(") {
+            try appendSubstitution(Substitution.spanEnd(scalars, at: index))
+            return
         }
         text.append(c)
         lastWasEscaped = false
         if c == "\"" { quote = nil }
         index += 1
+    }
+
+    /// Copies a whole `$(…)`, `` `…` `` or `$((…))` into the command as written: what is
+    /// inside is tokenized when the command runs, not here. `end` is nil when the
+    /// construct never closes, which is an error.
+    private mutating func appendSubstitution(_ end: Int?) throws {
+        guard let end else { throw ShellSyntaxError.unterminatedSubstitution }
+        text.append(contentsOf: scalars[index..<end])
+        index = end
+        started = true
+        atWordStart = false
+        lastWasEscaped = false
     }
 
     // MARK: Heredocs
@@ -512,7 +544,13 @@ private struct TokenScanner {
         for heredoc in heredocs {
             var body = ""
             var terminated = false
-            while position < scalars.count {
+            if let ready = preReadBodies.first {
+                // Already read by an earlier tokenization: the lines after this one are not its body.
+                body = ready
+                terminated = true
+                preReadBodies.removeFirst()
+            }
+            while !terminated, position < scalars.count {
                 var lineEnd = position
                 while lineEnd < scalars.count, scalars[lineEnd] != "\n" {
                     lineEnd += 1

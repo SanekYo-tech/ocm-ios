@@ -5,6 +5,9 @@ NS_ASSUME_NONNULL_BEGIN
 BOOL OCMPythonIsCommand(NSString *command);
 BOOL OCMPythonAvailable(void);
 NSString *OCMPythonRun(NSString *command, NSString *cwd);
+// Like OCMPythonRun, with `input` as what the script reads from standard input: the text of a
+// pipe into python (`cat notes.txt | python3 count.py`).
+NSString *OCMPythonRunWithInput(NSString *command, NSString *cwd, NSString *input);
 int OCMPythonLastExit(void);
 
 // Interrupts the script that OCMPythonRun is currently executing: the script receives

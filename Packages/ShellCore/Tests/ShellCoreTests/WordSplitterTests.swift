@@ -118,6 +118,33 @@ final class WordSplitterTests: XCTestCase {
         XCTAssertEqual(WordSplitter.literal("\"echo\""), ["echo"])
     }
 
+    // MARK: substitutions
+
+    /// The runner expands `$(…)`, `` `…` `` and `$((…))` before a text gets here; one that is
+    /// still in the text is one opaque piece of its word.
+    func testSubstitutionStaysAsWritten() {
+        XCTAssertEqual(argv("echo $(echo a b)"), ["echo", "$(echo a b)"])
+        XCTAssertEqual(argv("echo \"$(echo a b)\""), ["echo", "$(echo a b)"])
+        XCTAssertEqual(argv("echo `echo a b`"), ["echo", "`echo a b`"])
+        XCTAssertEqual(argv("echo $((1 + 2))"), ["echo", "$((1 + 2))"])
+        XCTAssertEqual(argv("echo pre$(echo x)post $HOME"), ["echo", "pre$(echo x)post", "/ws"])
+        XCTAssertEqual(argv("echo \"a`echo b`c\""), ["echo", "a`echo b`c"])
+        // The piece is not expanded, not even a `$` in it.
+        XCTAssertEqual(argv("echo $(echo $HOME)"), ["echo", "$(echo $HOME)"])
+        XCTAssertEqual(argv("echo '$(ls)'"), ["echo", "$(ls)"])
+        XCTAssertEqual(argv("echo \\$(ls)"), ["echo", "$(ls)"])
+    }
+
+    func testQuotedResultReadsBackAsOneWord() {
+        // What `Substitution.expand` writes for a result: `it's o"k` in and out of quotes.
+        let environment = ShellEnvironment(variables: ["HOME": "/ws"])
+        XCTAssertEqual(WordSplitter.argv("echo 'it'\\''s' 'a b' '$HOME'", environment: environment),
+                       ["echo", "it's", "a b", "$HOME"])
+        XCTAssertEqual(WordSplitter.argv("echo \"a\\\"b\\\\c\\$d\\`e\"", environment: environment),
+                       ["echo", "a\"b\\c$d`e"])
+        XCTAssertEqual(WordSplitter.argv("echo \"a\nb\"", environment: environment), ["echo", "a\nb"])
+    }
+
     // MARK: tilde
 
     func testTildeExpansionOnlyWhenAsked() {

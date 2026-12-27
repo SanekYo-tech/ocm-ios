@@ -283,15 +283,17 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(output, "sync\n")
     }
 
-    /// python and git are the app's own implementations; a pipe or redirect cannot reach them.
-    func testShimsRefusePipes() async throws {
-        let git = try await runShell("git log | wc -l", cwd: sandbox.path)
-        XCTAssertEqual(git.code, ShellExitCode.usage, git.output)
-        XCTAssertTrue(git.output.contains("not supported for git"), git.output)
+    /// python and git are the app's own implementations: a pipe reaches them through the shell
+    /// (`ShimPlumbing`); a form the shell cannot give them is refused.
+    func testShimsTakePipesAndRefuseWhatTheShellCannotGive() async throws {
+        try await PythonRuntime.warmUp(in: sandbox.url)
+        let piped = try await runShell("python3 -c \"print(1)\" | wc -l", cwd: sandbox.path)
+        XCTAssertEqual(piped.code, ShellExitCode.ok, piped.output)
+        XCTAssertEqual(piped.output, "1\n", piped.output)
 
-        let python = try await runShell("python3 -c \"print(1)\" | wc -l", cwd: sandbox.path)
-        XCTAssertEqual(python.code, ShellExitCode.usage, python.output)
-        XCTAssertTrue(python.output.contains("not supported for python"), python.output)
+        let redirected = try await runShell("python3 -c \"print(1)\" 2>/dev/null", cwd: sandbox.path)
+        XCTAssertEqual(redirected.code, ShellExitCode.usage, redirected.output)
+        XCTAssertTrue(redirected.output.contains("not supported for python"), redirected.output)
     }
 
     // MARK: shell scripts
