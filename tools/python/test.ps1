@@ -11,7 +11,10 @@
 #    failures without it, a zipped stdlib, reload, the import time of 200 unrelated
 #    modules. python:3.13-slim has no compiler, so the package-relative extension of the
 #    test is skipped there.
-# 2. (with -All) tools/python/tests/test-fetch-scripts.ps1 on this machine against a
+# 2. tools/python/tests/test_pip_guard.py in the same container: the interpreter bootstrap is
+#    read out of Sources/PythonShim.m and run against the bundled pip, whose command-line
+#    install leaves an import guard behind; the next task must import freely again.
+# 3. (with -All) tools/python/tests/test-fetch-scripts.ps1 on this machine against a
 #    fake release served by a container. Nothing in the repository is modified.
 param(
     [switch]$All,
@@ -25,12 +28,15 @@ docker info *> $null
 if ($LASTEXITCODE -ne 0) { throw "Docker is not running" }
 
 Write-Host "running tools/python/tests in $Image..."
+# The repository is mounted read-only too: test_pip_guard reads the interpreter bootstrap out of
+# Sources/PythonShim.m and imports the pip that ships in Resources/python.
+$repo = Split-Path -Parent (Split-Path -Parent $tools)
 # The sandbox lives in the container's own /tmp, not on a bind mount from Windows: a
 # zip written through the mount was not always whole when it was read back at once.
 # The container's stderr comes back as PowerShell error records unless it is merged
 # inside the container; unittest writes its progress to stderr.
-docker run --rm -e OCM_TEST_ROOT=/tmp/ocm-tests -e PYTHONDONTWRITEBYTECODE=1 `
-    -v "${tools}:/tp:ro" $Image bash -c "python -m unittest discover -s /tp/tests -p 'test_*.py' -v 2>&1"
+docker run --rm -e OCM_TEST_ROOT=/tmp/ocm-tests -e OCM_REPO=/repo -e PYTHONDONTWRITEBYTECODE=1 `
+    -v "${tools}:/tp:ro" -v "${repo}:/repo:ro" $Image bash -c "python -m unittest discover -s /tp/tests -p 'test_*.py' -v 2>&1"
 if ($LASTEXITCODE -ne 0) { throw "the tests in $Image failed" }
 
 if ($All) {

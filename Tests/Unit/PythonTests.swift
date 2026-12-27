@@ -134,6 +134,44 @@ final class PythonTests: XCTestCase {
         XCTAssertFalse(used.text.isEmpty, used.text)
     }
 
+    /// pip 26's command-line install leaves an import guard behind for the rest of the process:
+    /// in build 152 the next `pip --version` died with "Blocked import of 'pip.__main__'", and so
+    /// did the first import of the next script. The interpreter outlives the task, so the shim
+    /// disarms the guard after every run. Needs no network: the package is a wheel made on the spot.
+    func testPipInstallLeavesTheInterpreterUsable() async throws {
+        try await PythonRuntime.warmUp(in: sandbox.url)
+        let dir = try sandbox.directory(named: "wheels")
+        try sandbox.write(
+            "import zipfile\n"
+            + "with zipfile.ZipFile('demo_pkg-1.0-py3-none-any.whl', 'w') as z:\n"
+            + "    z.writestr('demo_pkg/__init__.py', 'VALUE = 7\\n')\n"
+            + "    z.writestr('demo_pkg-1.0.dist-info/METADATA',\n"
+            + "               'Metadata-Version: 2.1\\nName: demo-pkg\\nVersion: 1.0\\n')\n"
+            + "    z.writestr('demo_pkg-1.0.dist-info/WHEEL',\n"
+            + "               'Wheel-Version: 1.0\\nGenerator: ocm-test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')\n"
+            + "    z.writestr('demo_pkg-1.0.dist-info/RECORD', '')\n",
+            named: "wheels/make_wheel.py")
+        let made = try await runPython("python3 make_wheel.py", cwd: dir)
+        XCTAssertEqual(made.code, ShellExitCode.ok, made.text)
+
+        let install = try await runPython("python3 -m pip install --no-index --no-deps --find-links . demo-pkg",
+                                          cwd: dir, bound: 120)
+        XCTAssertEqual(install.code, ShellExitCode.ok, install.text)
+
+        let used = try await runPython("python3 -c \"import demo_pkg; print(demo_pkg.VALUE)\"", cwd: sandbox.url)
+        XCTAssertEqual(used.code, ShellExitCode.ok, used.text)
+        XCTAssertEqual(used.text, "7\n")
+
+        let again = try await runPython("python3 -m pip --version", cwd: sandbox.url)
+        XCTAssertEqual(again.code, ShellExitCode.ok, again.text)
+        XCTAssertTrue(again.text.contains("pip 26."), again.text)
+
+        let later = try await runPython("python3 -c \"import json, hashlib, sqlite3; print('imports ok')\"",
+                                        cwd: sandbox.url)
+        XCTAssertEqual(later.code, ShellExitCode.ok, later.text)
+        XCTAssertEqual(later.text, "imports ok\n")
+    }
+
     func testCommandDetection() async throws {
         XCTAssertTrue(OCMPythonIsCommand("python3 -c 'x'"))
         XCTAssertTrue(OCMPythonIsCommand("python script.py"))
