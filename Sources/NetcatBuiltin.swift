@@ -31,7 +31,11 @@ enum NetcatBuiltin {
                   [-s source_ip_address] [-w timeout] [destination] [port]
         """
 
-    static func parse(_ argv: [String]) -> Result<Options, String> {
+    struct ParseError: Error {
+        let message: String
+    }
+
+    static func parse(_ argv: [String]) -> Result<Options, ParseError> {
         var opts = Options()
         var i = 1
         var endOfFlags = false
@@ -62,9 +66,9 @@ enum NetcatBuiltin {
                     i += 1
                     return v
                 }
-                func parseNonNegativeInt(_ raw: String, flag: Character) -> Result<Int, String> {
+                func parseNonNegativeInt(_ raw: String, flag: Character) -> Result<Int, ParseError> {
                     guard let val = Int(raw), val >= 0, val < (Int32.max / 1000) else {
-                        return .failure("nc: invalid -\(flag) timeout: \(raw)\n")
+                        return .failure(ParseError(message: "nc: invalid -\(flag) timeout: \(raw)\n"))
                     }
                     return .success(val)
                 }
@@ -80,31 +84,31 @@ enum NetcatBuiltin {
                 case "v": opts.verbose = true
                 case "z": opts.zeroIO = true
                 case "G":
-                    guard let raw = takeValue(c) else { return .failure("nc: option requires an argument -- G\n") }
+                    guard let raw = takeValue(c) else { return .failure(ParseError(message: "nc: option requires an argument -- G\n")) }
                     switch parseNonNegativeInt(raw, flag: c) {
                     case .success(let v): opts.connectTimeoutSec = v
                     case .failure(let e): return .failure(e)
                     }
                 case "w":
-                    guard let raw = takeValue(c) else { return .failure("nc: option requires an argument -- w\n") }
+                    guard let raw = takeValue(c) else { return .failure(ParseError(message: "nc: option requires an argument -- w\n")) }
                     switch parseNonNegativeInt(raw, flag: c) {
                     case .success(let v): opts.idleTimeoutSec = v
                     case .failure(let e): return .failure(e)
                     }
                 case "q":
-                    guard let raw = takeValue(c) else { return .failure("nc: option requires an argument -- q\n") }
+                    guard let raw = takeValue(c) else { return .failure(ParseError(message: "nc: option requires an argument -- q\n")) }
                     switch parseNonNegativeInt(raw, flag: c) {
                     case .success(let v): opts.quitAfterEOFSec = v
                     case .failure(let e): return .failure(e)
                     }
                 case "p":
-                    guard let raw = takeValue(c) else { return .failure("nc: option requires an argument -- p\n") }
+                    guard let raw = takeValue(c) else { return .failure(ParseError(message: "nc: option requires an argument -- p\n")) }
                     opts.sourcePort = raw
                 case "s":
-                    guard let raw = takeValue(c) else { return .failure("nc: option requires an argument -- s\n") }
+                    guard let raw = takeValue(c) else { return .failure(ParseError(message: "nc: option requires an argument -- s\n")) }
                     opts.sourceAddr = raw
                 default:
-                    return .failure("nc: invalid option -- \(c)\n" + usage + "\n")
+                    return .failure(ParseError(message: "nc: invalid option -- \(c)\n" + usage + "\n"))
                 }
             }
         }
@@ -118,7 +122,7 @@ enum NetcatBuiltin {
         switch parse(argv) {
         case .success(let parsed): opts = parsed
         case .failure(let err):
-            output(err)
+            output(err.message)
             return 1
         }
         if opts.help {
