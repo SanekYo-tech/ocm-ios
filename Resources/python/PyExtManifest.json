@@ -1,0 +1,84 @@
+{
+  "format": 1,
+  "modules": {
+    "PIL._avif": "Frameworks/PyExt_64f479564989.framework/PyExt_64f479564989",
+    "PIL._imaging": "Frameworks/PyExt_34b469a23e44.framework/PyExt_34b469a23e44",
+    "PIL._imagingcms": "Frameworks/PyExt_95eb58983ae4.framework/PyExt_95eb58983ae4",
+    "PIL._imagingft": "Frameworks/PyExt_6e8b33be3932.framework/PyExt_6e8b33be3932",
+    "PIL._imagingmath": "Frameworks/PyExt_a9054f014093.framework/PyExt_a9054f014093",
+    "PIL._imagingmorph": "Frameworks/PyExt_759d462e3869.framework/PyExt_759d462e3869",
+    "PIL._imagingtk": "Frameworks/PyExt_78aebd6892f6.framework/PyExt_78aebd6892f6",
+    "PIL._webp": "Frameworks/PyExt_e9509e472caf.framework/PyExt_e9509e472caf",
+    "_cffi_backend": "Frameworks/PyExt_c9c2a8bcdfc3.framework/PyExt_c9c2a8bcdfc3",
+    "lxml._elementpath": "Frameworks/PyExt_0243921934e3.framework/PyExt_0243921934e3",
+    "lxml.builder": "Frameworks/PyExt_2cc0fbf17789.framework/PyExt_2cc0fbf17789",
+    "lxml.etree": "Frameworks/PyExt_ff94931c40dd.framework/PyExt_ff94931c40dd",
+    "lxml.html._difflib": "Frameworks/PyExt_b31377e3c134.framework/PyExt_b31377e3c134",
+    "lxml.html.diff": "Frameworks/PyExt_e02b6ad51d91.framework/PyExt_e02b6ad51d91",
+    "lxml.objectify": "Frameworks/PyExt_a38d12ae09c4.framework/PyExt_a38d12ae09c4",
+    "lxml.sax": "Frameworks/PyExt_e8e8cfc1e998.framework/PyExt_e8e8cfc1e998",
+    "msgpack._cmsgpack": "Frameworks/PyExt_06387a3513be.framework/PyExt_06387a3513be",
+    "regex._regex": "Frameworks/PyExt_ec43de68850b.framework/PyExt_ec43de68850b",
+    "ujson": "Frameworks/PyExt_781aa2f64ede.framework/PyExt_781aa2f64ede"
+  },
+  "packages": {
+    "cffi": {
+      "license": "MIT-0",
+      "modules": [
+        "_cffi_backend"
+      ],
+      "version": "2.1.1"
+    },
+    "lxml": {
+      "license": "BSD-3-Clause",
+      "modules": [
+        "lxml._elementpath",
+        "lxml.builder",
+        "lxml.etree",
+        "lxml.html._difflib",
+        "lxml.html.diff",
+        "lxml.objectify",
+        "lxml.sax"
+      ],
+      "version": "6.2.1"
+    },
+    "msgpack": {
+      "license": "Apache-2.0",
+      "modules": [
+        "msgpack._cmsgpack"
+      ],
+      "version": "1.2.4"
+    },
+    "pillow": {
+      "license": "MIT-CMU",
+      "modules": [
+        "PIL._avif",
+        "PIL._imaging",
+        "PIL._imagingcms",
+        "PIL._imagingft",
+        "PIL._imagingmath",
+        "PIL._imagingmorph",
+        "PIL._imagingtk",
+        "PIL._webp"
+      ],
+      "version": "13.0.0"
+    },
+    "regex": {
+      "license": "Apache-2.0 AND CNRI-Python",
+      "modules": [
+        "regex._regex"
+      ],
+      "version": "2026.12.28"
+    },
+    "ujson": {
+      "license": "BSD-3-Clause AND TCL",
+      "modules": [
+        "ujson"
+      ],
+      "version": "6.1.0"
+    }
+  },
+  "python": "3.13",
+  "root": "../..",
+  "wheels": "Resources/python/wheelhouse"
+}

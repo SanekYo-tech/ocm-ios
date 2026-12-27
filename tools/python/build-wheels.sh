@@ -145,7 +145,7 @@ build_libyaml() {  # $WORK/libyaml-ios: libyaml.a and include/yaml.h for the dev
   tar -xzf "$WORK/libyaml.tar.gz" -C "$src" --strip-components=1
   if ! (
     cd "$src" \
-      && ./configure --host=arm64-apple-darwin --disable-shared --enable-static --prefix="$prefix" \
+      && ./configure --host=aarch64-apple-darwin --disable-shared --enable-static --prefix="$prefix" \
            CC="$cc" CFLAGS="$cflags" LDFLAGS="$ldflags" \
       && make -j"$jobs" \
       && make install
@@ -334,7 +334,7 @@ main() {
     case "$spec" in
       numpy*)
         environment="IPHONEOS_DEPLOYMENT_TARGET=17.0 INSTALL_OPENBLAS=false"
-        before="rm -rf build && sed -i '' 's/allow-noblas=false/allow-noblas=true/g' pyproject.toml || true"
+        before="rm -rf build && sed -i '' 's/allow-noblas=false/allow-noblas=true/g' pyproject.toml && sed -i '' \"s/error('Unknown long double format of size:/longdouble_format = 'IEEE_DOUBLE_LE' #/g\" numpy/_core/meson.build || true"
         tools="ninja"
         config_settings="setup-args=-Dallow-noblas=true build-dir=build"
         ;;

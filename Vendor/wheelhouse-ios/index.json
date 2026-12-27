@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "python": "3.13",
+  "platform_tag": "ios_13_0_arm64_iphoneos",
+  "packages": [
+    {
+      "requirement": "pillow==13.0.0",
+      "status": "ok",
+      "source": "downloaded from PyPI"
+    },
+    {
+      "requirement": "cffi==2.1.1",
+      "status": "ok",
+      "source": "downloaded from PyPI"
+    },
+    {
+      "requirement": "pycparser==3.12",
+      "status": "ok",
+      "source": "downloaded from PyPI"
+    },
+    {
+      "requirement": "numpy==2.5.5",
+      "status": "FAILED",
+      "source": "cibuildwheel; see /Users/runner/work/_temp/python-wheels/logs/cibw-numpy.log"
+    },
+    {
+      "requirement": "msgpack==1.2.4",
+      "status": "ok",
+      "source": "built with cibuildwheel"
+    },
+    {
+      "requirement": "regex==2026.12.28",
+      "status": "ok",
+      "source": "built with cibuildwheel"
+    },
+    {
+      "requirement": "ujson==6.1.0",
+      "status": "ok",
+      "source": "built with cibuildwheel"
+    },
+    {
+      "requirement": "pyyaml==6.0.5",
+      "status": "FAILED",
+      "source": "libyaml did not build; see /Users/runner/work/_temp/python-wheels/logs/libyaml.log"
+    },
+    {
+      "requirement": "lxml==6.2.1",
+      "status": "ok",
+      "source": "built in a cross venv"
+    },
+    {
+      "wheel": "cffi-2.1.1-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+      "bytes": 194248
+    },
+    {
+      "wheel": "lxml-6.2.1-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+      "bytes": 3091212
+    },
+    {
+      "wheel": "msgpack-1.2.4-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+      "bytes": 87638
+    },
+    {
+      "wheel": "pillow-13.0.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+      "bytes": 4190620
+    },
+    {
+      "wheel": "pycparser-3.12-py3-none-any.whl",
+      "bytes": 62600
+    },
+    {
+      "wheel": "regex-2026.12.28-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+      "bytes": 297148
+    },
+    {
+      "wheel": "ujson-6.1.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+      "bytes": 51311
+    }
+  ]
+}
