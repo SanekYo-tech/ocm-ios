@@ -236,7 +236,7 @@ final class MarkdownLinkTests: XCTestCase {
     func testExtendedAutolinkEnds() {
         // trailing punctuation is not part of the link
         for ending in ["?", "!", ".", ",", ":", "*", "_", "~", "'"] {
-            assertHTML("www.commonmark.org/path" + ending, "<a href=\"http://www.commonmark.org/path\">www.commonmark.org/path</a>" + ending, ending)
+            assertHTML("www.commonmark.org/path" + ending, "<a href=\"http://www.commonmark.org/path\">www.commonmark.org/path</a>" + ending)
         }
         assertHTML("www.commonmark.org/path\"", "<a href=\"http://www.commonmark.org/path\">www.commonmark.org/path</a>&quot;")
         // unless it is inside the link

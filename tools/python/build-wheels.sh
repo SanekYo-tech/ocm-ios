@@ -93,7 +93,7 @@ cibw() {  # spec  environment  xbuild-tools  before-build
   [ -n "$sdist" ] || { status_fail "$spec" "sdist not found after download"; return 0; }
   log "cibuildwheel $spec ($(basename "$sdist"))"
   if CIBW_ENVIRONMENT_IOS="$2" CIBW_XBUILD_TOOLS="$3" CIBW_BEFORE_BUILD_IOS="$4" CIBW_TEST_COMMAND="" \
-       "$WORK/cibw/bin/cibuildwheel" --platform ios --only "cp${PY_MM/./}-ios_arm64_iphoneos" \
+       "$WORK/cibw/bin/cibuildwheel" --only "cp${PY_MM/./}-ios_arm64_iphoneos" \
        --output-dir "$OUT/original" "$sdist" >> "$log" 2>&1; then
     status_ok "$spec" "built with cibuildwheel"
   else
@@ -134,7 +134,7 @@ build_libyaml() {  # $WORK/libyaml-ios: libyaml.a and include/yaml.h for the dev
   mkdir -p "$src" "$prefix"
   tar -xzf "$WORK/libyaml.tar.gz" -C "$src" --strip-components=1
   if ! {
-    cmake -S "$src" -B "$src/build-ios" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+    cmake -S "$src" -B "$src/build-ios" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_MIN" -DBUILD_SHARED_LIBS=OFF \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DYAML_BUILD_SHARED_LIBS=OFF \
       && cmake --build "$src/build-ios" --config Release \

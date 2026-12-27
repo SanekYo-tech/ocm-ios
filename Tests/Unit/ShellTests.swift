@@ -387,6 +387,9 @@ final class ShellTests: XCTestCase {
         let ncClosed = try await runShell("nc -z -G 2 127.0.0.1 9; echo $?", cwd: sandbox.path)
         XCTAssertTrue(ncClosed.output.hasSuffix("\n1\n") || ncClosed.output == "1\n", ncClosed.output)
 
+        let ncIdleFlag = try await runShell("nc -z -w 1 127.0.0.1 9; echo $?", cwd: sandbox.path)
+        XCTAssertTrue(ncIdleFlag.output.hasSuffix("\n1\n") || ncIdleFlag.output == "1\n", ncIdleFlag.output)
+
         try await PythonRuntime.warmUp(in: sandbox.url)
         let pyExit = try await runShell("python3 -c \"import sys; sys.exit(3)\"; echo $?", cwd: sandbox.path)
         XCTAssertEqual(pyExit.output, "3\n", pyExit.output)
@@ -398,5 +401,19 @@ final class ShellTests: XCTestCase {
         let result = try await runShell("pip --version", cwd: sandbox.path)
         XCTAssertEqual(result.code, ShellExitCode.ok, result.output)
         XCTAssertTrue(result.output.contains("pip 26."), result.output)
+    }
+
+    func testBundledWasiUtilitiesAreAvailableAndRun() async throws {
+        let which = try await runShell("which sha256sum cut xz", cwd: sandbox.path)
+        XCTAssertEqual(which.code, ShellExitCode.ok, which.output)
+
+        try sandbox.write("alpha:beta:gamma\n", named: "cols.txt")
+        let cut = try await runShell("cut -d: -f2 cols.txt", cwd: sandbox.path)
+        XCTAssertEqual(cut.code, ShellExitCode.ok, cut.output)
+        XCTAssertEqual(cut.output, "beta\n", cut.output)
+
+        let sha = try await runShell("sha256sum cols.txt", cwd: sandbox.path)
+        XCTAssertEqual(sha.code, ShellExitCode.ok, sha.output)
+        XCTAssertTrue(sha.output.contains("cols.txt"), sha.output)
     }
 }

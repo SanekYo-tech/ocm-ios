@@ -12,7 +12,7 @@ final class SystemCorpusTests: XCTestCase {
     /// Whether a first line names a shell: `#!/bin/sh`, `#!/usr/bin/env bash`, …
     static func namesAShell(_ line: String) -> Bool {
         guard line.hasPrefix("#!") else { return false }
-        var words = line.dropFirst(2).split(separator: " ")
+        var words = line.dropFirst(2).split(separator: " ")[...]
         guard var interpreter = words.popFirst() else { return false }
         if interpreter.hasSuffix("/env"), let next = words.first { interpreter = next }
         guard let name = interpreter.split(separator: "/").last else { return false }
@@ -36,10 +36,10 @@ final class SystemCorpusTests: XCTestCase {
                       seen.insert(resolved).inserted,
                       let size = (try? manager.attributesOfItem(atPath: resolved))?[.size] as? NSNumber, size.intValue <= maximumSize,
                       let handle = FileHandle(forReadingAtPath: resolved) else { continue }
-                let head = handle.readData(ofLength: 512) ?? Data()
+                let head = handle.readData(ofLength: 512)
                 try? handle.close()
                 guard let firstLine = String(data: head, encoding: .utf8)?.split(separator: "\n", omittingEmptySubsequences: false).first,
-                      namesAShell(firstLine) else { continue }
+                      namesAShell(String(firstLine)) else { continue }
                 result.append(resolved)
             }
         }
@@ -100,7 +100,7 @@ final class SystemCorpusTests: XCTestCase {
             }
         }
         print("system corpus: \(scripts.count) scripts, \(bothReject) rejected by both, \(disagreements.count) disagreements")
-        if !disreements.isEmpty {
+        if !disagreements.isEmpty {
             XCTFail("\(disagreements.count) of \(scripts.count) system scripts disagree with bash -n; the first 20:\n"
                     + disagreements.prefix(20).joined(separator: "\n"))
         }

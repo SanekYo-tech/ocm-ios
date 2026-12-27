@@ -13,8 +13,8 @@ final class MarkdownInlineTests: XCTestCase {
     func testEveryAsciiPunctuationCanBeEscaped() {
         let punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
         for character in punctuation {
-            let escaped = "\\" + character
-            XCTAssertEqual(blocks(escaped), [.paragraph([.text(String(character))]], String(reflecting: escaped))
+            let escaped = "\\" + String(character)
+            XCTAssertEqual(blocks(escaped), [.paragraph([.text(String(character))])], String(reflecting: escaped))
         }
     }
 

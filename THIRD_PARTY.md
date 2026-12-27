@@ -58,16 +58,17 @@ under terms of your choice. Source: https://github.com/libgit2/libgit2/blob/main
 
 ## CPython
 
-The app embeds the prebuilt Python 3.13 iOS runtime and standard library
-from [Python-Apple-support](https://github.com/beeware/Python-Apple-support)
-(BeeWare), release `3.13-b18`.
+The app embeds a custom all-static build of CPython 3.13.18 (`python-ios-static-3.13.18-6`,
+81 stdlib extension modules compiled into `libpython`) based on
+[Python-Apple-support](https://github.com/beeware/Python-Apple-support)
+(BeeWare), release `3.13-b20`.
 
 Python is licensed under the Python Software Foundation License Version 2.
 Source: https://docs.python.org/3/license.html
 
-The runtime also bundles expat (MIT), libffi (MIT), mimalloc (MIT) and
-zlib (zlib License). The `_ssl` and `_hashlib` extension modules embed
-their own static copies of OpenSSL 3.x (Apache License 2.0).
+The runtime statically links bzip2 1.0.8-2 (BSD-like), xz 5.6.4-2 (0BSD/LGPL/GPL),
+mpdecimal 4.0.0-2 (BSD-2-Clause), libffi 3.4.7-2 (MIT), expat (MIT), zlib (zlib License),
+and OpenSSL 3.5.10-1 (Apache License 2.0).
 
 ## Mozilla CA bundle
 

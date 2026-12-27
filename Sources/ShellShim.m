@@ -408,7 +408,13 @@ void OCMShellInit(NSString *root) {
                 ios_setenv("HOME", root.UTF8String, 1);
                 ios_setenv("PWD", root.UTF8String, 1);
                 ios_setenv("TMPDIR", NSTemporaryDirectory().UTF8String, 1);
-                NSString *path = [NSString stringWithFormat:@"%@/bin:/usr/local/bin:/usr/bin:/bin", root];
+                NSString *wasmDir = [[NSBundle mainBundle].resourcePath stringByAppendingPathComponent:@"wasm"];
+                NSString *path;
+                if ([[NSFileManager defaultManager] fileExistsAtPath:wasmDir]) {
+                    path = [NSString stringWithFormat:@"%@/bin:/usr/local/bin:/usr/bin:/bin:%@", root, wasmDir];
+                } else {
+                    path = [NSString stringWithFormat:@"%@/bin:/usr/local/bin:/usr/bin:/bin", root];
+                }
                 ios_setenv("PATH", path.UTF8String, 1);
                 ios_setenv("LANG", "C.UTF-8", 1);
                 ios_setenv("TERM", "xterm-256color", 1);
@@ -496,8 +502,16 @@ static void OCMEnsureCommandList(void) {
     });
 }
 
+static NSString *OCMWasmToolPath(NSString *command) {
+    if (command.length == 0 || [command containsString:@"/"]) return nil;
+    NSString *wasmDir = [[NSBundle mainBundle].resourcePath stringByAppendingPathComponent:@"wasm"];
+    NSString *candidate = [wasmDir stringByAppendingPathComponent:[command stringByAppendingString:@".wasm3"]];
+    return [[NSFileManager defaultManager] fileExistsAtPath:candidate] ? candidate : nil;
+}
+
 OCMShellCommandAvailability OCMShellHasCommand(NSString *command) {
     if (command.length == 0) return OCMShellCommandMissing;
+    if (OCMWasmToolPath(command) != nil) return OCMShellCommandAvailable;
     if (ios_executable(command.UTF8String) == 0) return OCMShellCommandMissing;
     if (OCMBrokenCommand(command)) return OCMShellCommandUnavailable;
     OCMEnsureCommandList();
@@ -510,13 +524,20 @@ OCMShellCommandAvailability OCMShellHasCommand(NSString *command) {
 
 NSArray<NSString *> *OCMShellAvailableCommands(void) {
     OCMEnsureCommandList();
-    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableSet<NSString *> *names = [NSMutableSet set];
     for (NSString *name in gKnownCommands) {
         if (OCMShellHasCommand(name) == OCMShellCommandAvailable) {
             [names addObject:name];
         }
     }
-    return [names sortedArrayUsingSelector:@selector(compare:)];
+    NSString *wasmDir = [[NSBundle mainBundle].resourcePath stringByAppendingPathComponent:@"wasm"];
+    NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:wasmDir error:nil];
+    for (NSString *file in entries) {
+        if ([file hasSuffix:@".wasm3"]) {
+            [names addObject:[file stringByDeletingPathExtension]];
+        }
+    }
+    return [[names allObjects] sortedArrayUsingSelector:@selector(compare:)];
 }
 
 // MARK: - Running a command

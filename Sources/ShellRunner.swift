@@ -342,6 +342,16 @@ final class ShellRunner: @unchecked Sendable {
         if !plumbing, name == "which" {
             return runWhich(command, context: context, output: output)
         }
+        // `nc` runs directly on POSIX sockets so `-w` bounds connect as well as idle reads
+        // and Stop interrupts it immediately.
+        if !plumbing, name == "nc" {
+            let argv = ShellRunner.withAssignments(command, context: &context) { context in
+                context.arguments(command.textWithoutAssignments, expandTilde: true)
+            }
+            return NetcatBuiltin.run(argv,
+                                     isCancelled: { job.state.isCancelled || job.state.isTimedOut },
+                                     output: { output.print($0) })
+        }
         // `tail -f FILE` waits for a file to change, which cannot be interrupted in a program
         // of its own: followed here instead, where Stop and the deadline reach it.
         if !plumbing, name == "tail" {

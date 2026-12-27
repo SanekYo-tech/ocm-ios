@@ -42,6 +42,8 @@ targets:
       - path: Sources
       - path: Resources/python
         type: folder
+      - path: Resources/wasm
+        type: folder
       - path: Resources/Assets.xcassets
       - path: Resources/commandDictionary.plist
       - path: Resources/extraCommandsDictionary.plist

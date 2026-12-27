@@ -9,7 +9,7 @@
 - **AI-агент** — потоковые ответы, размышления, tool-cards, diff, todo, история сессий.
 - **Unix-терминал** — `ls`, `cat`, `grep`, `sed`, `awk`, `find`, `sort`, `uniq`, `wc`, `diff`, `cp`, `mv`, `rm`, `mkdir`, `tar`, `gzip` и другие команды через [ios_system](https://github.com/holzschu/ios_system), а также `curl` и сетевые инструменты BSD: `nc`, `dig`, `host`, `nslookup`, `ping`, `whois`, `ifconfig`, `telnet`. `sh`/`bash` с `-c "…"` или с файлом скрипта выполняются на встроенной оболочке (как в под-оболочке: её `cd` и переменные не влияют на терминал); интерактивная оболочка не поддерживается. `tail -f`/`-F` тоже ведёт сама оболочка — так «Стоп» и таймаут останавливают его сразу; команду, которую остановить не удалось, терминал честно помечает и больше не показывает её вывод.
 - **Git** — libgit2: `init`, `status`, `add`, `reset`, `commit` (`-m`, `-a`, `--amend`), `log`, `diff`, `branch`, `checkout`/`switch`, `rev-parse`, `remote`, `config` (в том числе `--global`), `clone`, `fetch`, `pull` (только fast-forward) и `push` (с `-u`). Для приватных репозиториев по HTTPS — токен в «Настройки → Git» (GitHub: классический токен со scope `repo` или fine-grained с Contents: Read and write; GitLab и Gitea тоже поддерживаются). Неподдерживаемые флаги возвращают ошибку, а не игнорируются.
-- **Python 3.13 (beta)** — `python3 script.py`, `python3 -c "..."`. Рантайм загружается динамически: если он несовместим с устройством, приложение показывает ошибку вместо падения. Есть стандартная библиотека, `ssl`, `sqlite3`, бинарные модули и `pip` (чистые Python-пакеты).
+- **Python 3.13** — `python3 script.py`, `python3 -c "..."`. Все бинарные модули стандартной библиотеки (`ssl`, `sqlite3`, `zlib`, `ctypes`, `decimal`, `lzma`, `bz2`, `hashlib`, …) вкомпилированы прямо в `Python.framework` (статическая сборка CPython 3.13.18, 81 встроенный модуль, без `lib-dynload`). Есть `pip` для чистых Python-пакетов с PyPI и поддержка нативных пакетов wheelhouse в виде `PyExt_*.framework`.
 - **OpenCode Zen** — вход в аккаунт OpenCode по device-flow (Google/GitHub в Safari) или личный API-ключ. С ключом доступны платные модели и модели Go; бесплатные модели выдаются только самому OpenCode, поэтому приложение отправляет их запрос ровно в его виде (см. ниже).
 - **`config.json`** — редактируется в «Файлах» или в Настройках: `model`, `agents`, `permissions`, `instructions`, `providers` и остальная структура OpenCode.
 
@@ -76,7 +76,7 @@ IPA **без подписи**. Подпиши своим Apple ID через **S
 ## Ограничения
 
 - Нет Node.js/npm и компиляторов.
-- Python 3.13 с pip: `pip install <пакет>` ставит чистые Python-пакеты в папку пользователя внутри приложения (бандл на устройстве только для чтения); пакеты с нативными расширениями не устанавливаются. `ssl` и `sqlite3` есть; для HTTPS-запросов из Python используется встроенный набор корневых сертификатов Mozilla (`Resources/cacert.pem`).
+- Python 3.13 с pip: `pip install <пакет>` ставит чистые Python-пакеты в папку пользователя внутри приложения (бандл на устройстве только для чтения); нативные пакеты из wheelhouse поставляются как подписанные фреймворки `PyExt_*.framework` (`Resources/python/pip.conf` задаёт `only-binary = :all:`). `ssl` и `sqlite3` вкомпилированы в фреймворк; для HTTPS-запросов из Python используется встроенный набор корневых сертификатов Mozilla (`Resources/cacert.pem`).
 - Git: нет `merge`/`rebase`/`stash`; `pull` — только fast-forward, расхождение веток нужно разрешить на другом компьютере; `clone` — только публичные репозитории по HTTPS (авторизация при клонировании, SSH и `--depth` не поддерживаются).
 - iOS не разрешает фоновый сервер и произвольные бинарники.
 
@@ -94,7 +94,7 @@ GitHub Actions, macOS-раннер, Xcode 26, [XcodeGen](https://github.com/yona
      ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
    ```
 
-4. Перенести `python/lib/python3.13/lib-dynload/*.so` в `Frameworks/Python.framework/lib-dynload/` и подписать каждый файл ad-hoc (`codesign -s -`), иначе на устройстве не загрузятся `ssl`, `sqlite3`, `zlib` и другие бинарные модули.
+4. Статический `Python.xcframework` уже не содержит `lib-dynload`: бинарные модули стандартной библиотеки вкомпилированы в `Python.framework`. Если есть нативные пакеты из wheelhouse (`Vendor/wheelhouse-ios/Frameworks/PyExt_*.framework`), они копируются в `Frameworks/` перед `codesign --force --deep --sign -`.
 5. Упаковать `Payload/OpenCodeMobile.app` в `.ipa`: `ditto -c -k --keepParent Payload app.ipa`.
 
 Релиз публикуется только при push в `main` — отдельной джобой, которая одна получает право на запись; сама сборка работает с токеном только на чтение. Сборки веток и pull request — тестовые. Тесты: `swift test` в `Packages/ShellCore` (джоба «ShellCore tests» на Linux) и джоба «Simulator tests» — на симуляторе iPhone выполняются шеймы git и Python, внешние команды терминала, хранилище сессий и транспорт.
