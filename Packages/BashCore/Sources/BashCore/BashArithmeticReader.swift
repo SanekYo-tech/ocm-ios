@@ -97,7 +97,9 @@ extension BashLexer {
             if c == "]" {
                 if depth == 0 {
                     consume()
-                    return BashText.trimmed(text(from: start, to: index - 1))
+                    let rawBracket = text(from: start, to: index - 1)
+            BashArithmeticSourceStore.record(rawBracket)
+            return BashText.trimmed(rawBracket)
                 }
                 depth -= 1
                 consume()
@@ -130,7 +132,9 @@ extension BashLexer {
             consume()
         }
         if current == nil { throw BashSyntaxError("unexpected EOF while looking for matching `}'", at: openPosition) }
-        return BashText.trimmed(text(from: start, to: index))
+        let rawRaw = text(from: start, to: index)
+        BashArithmeticSourceStore.record(rawRaw)
+        return BashText.trimmed(rawRaw)
     }
 
     /// The subscript of `${name[…]}`, up to the `]` that matches the opening bracket.

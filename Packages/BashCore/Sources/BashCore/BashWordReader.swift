@@ -126,7 +126,11 @@ extension BashLexer {
             // a word (the manual, Pattern Matching): `@(a b)`, `@(a|b)`. Quotes, escapes
             // and substitutions inside are read as anywhere else, so `@(a\)(b)` has an
             // escaped parenthesis and `@(a<(b)` a process substitution. `!(` counts
-            // anywhere in the word, and is then not the reserved word.
+            // anywhere in the word, and is then not the reserved word. Inside `[[ … ]]`
+            // bash recognises the operators always, but only' in operand position:
+            // `[[ !(a == b) ]]` is the negation of a group even with the option on, and a
+            // term-start `!(` cannot be told from an operand `!(` here; the interpreter
+            // reparses with `extendedGlobbing: true` when `[[ ]]` needs it.
             if extendedGlobbing, c == "(", !mode.inDoubleQuotes, !mode.regexParens,
                let previous = previousScalar, previous.isExtendedPatternOperator {
                 let openPosition = position
@@ -410,7 +414,9 @@ extension BashLexer {
             if current == "(" {
                 let scan = try scanArithmetic(contentStart: index + 1, openPosition: dollarPosition)
                 if let end = scan.end, scan.closed {
-                    let source = BashText.trimmed(text(from: index + 1, to: end.index - 2))
+                    let rawSource = text(from: index + 1, to: end.index - 2)
+                    BashArithmeticSourceStore.record(rawSource)
+                    let source = BashText.trimmed(rawSource)
                     advance(to: end.index)
                     return .arithmetic(source)
                 }

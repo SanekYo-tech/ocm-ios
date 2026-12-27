@@ -407,6 +407,18 @@ final class BashLexer {
         guard let first = scalar(at: offset), first.isNameStarter else { return nil }
         offset += 1
         while let c = scalar(at: offset), c.isNameCharacter { offset += 1 }
+        // `{arr[1]}>file` names an array element holding the descriptor number.
+        if scalar(at: offset) == "[" {
+            var depth = 0
+            while let c = scalar(at: offset) {
+                if c == "[" { depth += 1 }
+                else if c == "]" {
+                    depth -= 1
+                    if depth == 0 { offset += 1; break }
+                }
+                offset += 1
+            }
+        }
         guard scalar(at: offset) == "}", let after = scalar(at: offset + 1), after == "<" || after == ">" else { return nil }
         return text(from: index + 1, to: offset)
     }

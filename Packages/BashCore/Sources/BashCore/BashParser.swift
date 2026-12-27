@@ -329,7 +329,9 @@ final class BashTokenParser {
     /// in `arithmeticText` for the frame's next step.
     func takeArithmeticText(_ scan: BashArithmeticScan, at openPosition: BashSourcePosition) throws -> BashStep {
         guard let end = scan.end else { throw scan.unterminatedError(at: openPosition) }
-        arithmeticText = BashText.trimmed(lexer.text(from: scan.contentStart.index, to: end.index - 2))
+        let rawArithmetic = lexer.text(from: scan.contentStart.index, to: end.index - 2)
+        BashArithmeticSourceStore.record(rawArithmetic)
+        arithmeticText = BashText.trimmed(rawArithmetic)
         lexer.setState(end)
         lexer.discardTokens(before: end.index)
         stash = []
