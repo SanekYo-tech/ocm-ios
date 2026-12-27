@@ -41,7 +41,7 @@ LOCK="$HERE/deps.lock"
 ALLOW_UNPINNED="${ALLOW_UNPINNED:-0}"
 BUILD_PYTHON="${BUILD_PYTHON:-$(command -v python3.13 || command -v python3)}"
 PY_MM="${CPYTHON%.*}"
-JOBS="${JOBS:-$(sysctl -n hw.ncpu)}"
+JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}"
 DEPS_URL="https://github.com/beeware/cpython-apple-source-deps/releases/download"
 # name       variable in BeeWare's Makefile  release tag prefix  file prefix
 DEPS="bzip2:BZIP2_VERSION:BZip2:bzip2
@@ -110,7 +110,7 @@ the patch only fits that version. Use BEEWARE_REF=$BEEWARE_REF with CPYTHON=$pin
         "$DL/$prefix-$version-$target.tar.gz" "$dep" "$version" "$target"
       # The version lands in bzip2_VERSION, xz_VERSION, ... for the configure line below.
       # shellcheck disable=SC2154
-      eval "$dep_VERSION=$version"
+      printf -v "${dep}_VERSION" '%s' "$version"
     done
   done
   # shellcheck disable=SC2154
@@ -153,7 +153,7 @@ $rejects
   for line in $DEPS; do
     IFS=: read -r dep variable tag prefix <<< "$line"
     # shellcheck disable=SC2154
-    eval "version=\$$dep_VERSION"
+    version="${!variable}"
     mkdir -p "$inst/deps/$prefix-$version"
     # Only the static archives: the shared ones in the archive are not signed code.
     tar --exclude='*.dylib' -zxf "$DL/$prefix-$version-$sdk.$arch.tar.gz" -C "$inst/deps/$prefix-$version" < /dev/null
