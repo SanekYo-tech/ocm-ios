@@ -11,6 +11,13 @@ static NSString *gInitError = nil;
 // Set by OCMGitCancel(); libgit2 callbacks read it and abort the command.
 static volatile int gCancel = 0;
 
+// The `git -c key=value` pairs of the command being run, as git keeps its own `-c` overrides
+// for one process: they last until the next command, and a repeated key keeps the last
+// value. A key given without `=` is a boolean "true" to git: it is kept as NSNull so that
+// reading it as a string can answer git's "missing value" error. Created on first use,
+// since a literal is not a constant initializer for every compiler.
+static NSMutableDictionary<NSString *, id> *gConfigOverrides = nil;
+
 static void ensureGit(void) {
     dispatch_once(&gOnce, ^{
         if (git_libgit2_init() < 0) gInitError = @"libgit2 failed to initialize";
@@ -32,6 +39,13 @@ static void fail(NSMutableString *out, NSString *message) {
     [out appendFormat:@"fatal: %@\n", message];
 }
 
+// The same line with git's own exit status (128), for the errors that repeat one of its
+// `die`s word for word. The rest of the shim exits 1.
+static void failWithStatus(NSMutableString *out, NSString *message, int status) {
+    fail(out, message);
+    gExit = status;
+}
+
 // git prints `error: ...` and exits 1 for argument problems.
 static void errorLine(NSMutableString *out, NSString *message) {
     gExit = 1;
@@ -45,6 +59,29 @@ static void unsupported(NSMutableString *out, NSString *arg) {
 static BOOL isDigits(NSString *s) {
     return s.length > 0 &&
         [s rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location == NSNotFound;
+}
+
+// The canonical spelling of a configuration key: git folds the case of the section and
+// of the variable, and keeps the case of a subsection in between ("remote.Origin.url").
+static NSString *canonicalConfigKey(NSString *key) {
+    NSArray<NSString *> *parts = [key componentsSeparatedByString:@"."];
+    NSMutableArray<NSString *> *fixed = [parts mutableCopy];
+    fixed[0] = [parts.firstObject lowercaseString];
+    fixed[fixed.count - 1] = [parts.lastObject lowercaseString];
+    return [fixed componentsJoinedByString:@"."];
+}
+
+// The `git -c key=value` pair of this command for `key`: 1 and the value as a C string that
+// lives until the command is over, 0 when the key was not given, -1 when it was given
+// without `=`. The key may be spelled in any case.
+static int configOverrideString(NSString *key, const char **value) {
+    *value = NULL;
+    if (!gConfigOverrides) return 0;
+    id given = gConfigOverrides[canonicalConfigKey(key)];
+    if (!given) return 0;
+    if (![given isKindOfClass:[NSString class]]) return -1;
+    *value = [(NSString *)given UTF8String];
+    return 1;
 }
 
 static NSArray<NSString *> *splitArgs(NSString *input) {
@@ -71,11 +108,18 @@ static NSArray<NSString *> *splitArgs(NSString *input) {
     return out;
 }
 
+// The repository that contains `cwd`. From a subfolder the search goes upward like git's
+// own, until the filesystem changes; NULL when there is none.
+// git2/repository.h: GIT_EXTERN(int) git_repository_discover(git_buf *out, const char *start_path, int across_fs, const char *ceiling_dirs); GIT_EXTERN(int) git_repository_open(git_repository **out, const char *path);
 static git_repository *openRepo(NSString *cwd) {
+    git_buf found;
+    memset(&found, 0, sizeof(found));
     git_repository *repo = NULL;
-    if (git_repository_open_ext(&repo, cwd.fileSystemRepresentation, 0, NULL) != 0) {
-        return NULL;
+    // `found` is the git directory itself (the `.git` folder, or a bare repository's root).
+    if (git_repository_discover(&found, cwd.fileSystemRepresentation, 0, NULL) == 0 && found.ptr) {
+        git_repository_open(&repo, found.ptr);
     }
+    git_buf_dispose(&found);
     return repo;
 }
 
@@ -127,6 +171,42 @@ static NSString *repoRelative(git_repository *repo, NSString *cwd, NSString *pat
         return [target substringFromIndex:root.length + 1];
     }
     return nil;
+}
+
+// The working directory's path the way the user sees it (`/var/...`, not `/private/var/...`),
+// without the trailing slash libgit2 adds. Empty for a bare repository.
+static NSString *repoRoot(git_repository *repo) {
+    const char *wd = git_repository_workdir(repo);
+    return wd ? normalizedPath([NSString stringWithUTF8String:wd]) : @"";
+}
+
+// The current directory inside the repository as a path prefix with a trailing slash
+// ("sub/dir/"). Empty at the root, and when the directory is not inside the work tree.
+static NSString *cwdPrefix(git_repository *repo, NSString *cwd) {
+    NSString *rel = repoRelative(repo, cwd, @".");
+    if (!rel || [rel isEqualToString:@"."]) return @"";
+    return [rel stringByAppendingString:@"/"];
+}
+
+// A repository-relative path the way `git status` prints it: relative to the current
+// directory (status.relativePaths, on by default), so "sub/a.txt" seen from "sub/" is
+// "a.txt" and "b.txt" is "../b.txt"; each directory of the prefix that is not a parent of
+// the path costs one "..".
+static NSString *pathRelativeToCwd(NSString *path, NSString *prefix) {
+    if (prefix.length == 0 || path.length == 0) return path;
+    NSArray<NSString *> *parts = [path componentsSeparatedByString:@"/"];
+    NSArray<NSString *> *dirs = [prefix componentsSeparatedByString:@"/"];  // ends with ""
+    NSUInteger common = 0;
+    // The last part of each is a file name and the empty tail of the prefix: never matched.
+    while (common + 1 < parts.count && common + 1 < dirs.count &&
+           [parts[common] isEqualToString:dirs[common]]) {
+        common++;
+    }
+    NSMutableString *result = [NSMutableString string];
+    for (NSUInteger i = common + 1; i < dirs.count; i++) [result appendString:@"../"];
+    [result appendString:[[parts subarrayWithRange:NSMakeRange(common, parts.count - common)]
+                      componentsJoinedByString:@"/"]];
+    return result;
 }
 
 // Fills a pathspec array from workdir-relative strings; the caller calls freePathspec.
@@ -230,6 +310,13 @@ static int diffLineCallback(const git_diff_delta *delta,
         [out appendString:@"\n…[diff truncated]\n"];
         return GIT_EUSER;
     }
+    // The text of a context, added or deleted line comes without the marker that tells
+    // them apart: git starts every such line with it, and libgit2 leaves that to the
+    // printer (its own git_diff_print_callback__to_buf does the same).
+    if (line->origin == GIT_DIFF_LINE_ADDITION || line->origin == GIT_DIFF_LINE_DELETION ||
+        line->origin == GIT_DIFF_LINE_CONTEXT) {
+        [out appendFormat:@"%c", line->origin];
+    }
     if (line->content_len > 0) {
         NSString *s = [[NSString alloc] initWithBytes:line->content length:line->content_len encoding:NSUTF8StringEncoding];
         if (!s) s = [[NSString alloc] initWithBytes:line->content length:line->content_len encoding:NSISOLatin1StringEncoding];
@@ -268,8 +355,38 @@ static int cloneProgress(const char *str, int len, void *payload) {
     return 0;
 }
 
-// Appends the patch introduced by a commit (first parent -> commit; empty tree for a root commit).
-static void printCommitPatch(git_repository *repo, git_commit *commit, NSMutableString *out) {
+// Appends the `--stat` of a diff in git's format: one line per file (` a.txt | 3 +++`)
+// and then the summary (` 1 file changed, 3 insertions(+)`), laid out for `width` columns
+// (80 is git's default). Nothing for an empty diff: git prints nothing there, where
+// libgit2 would say " 0 files changed, 0 insertions(+), 0 deletions(-)".
+// git2/diff.h: GIT_EXTERN(int) git_diff_get_stats(git_diff_stats **out, git_diff *diff); GIT_EXTERN(size_t) git_diff_stats_files_changed(const git_diff_stats *stats); GIT_EXTERN(int) git_diff_stats_to_buf(git_buf *out, const git_diff_stats *stats, git_diff_stats_format_t format, size_t width); GIT_EXTERN(void) git_diff_stats_free(git_diff_stats *stats);
+static void printStat(git_diff *diff, NSUInteger width, NSMutableString *out) {
+    git_diff_stats *stats = NULL;
+    git_buf text;
+    memset(&text, 0, sizeof(text));
+    if (git_diff_get_stats(&stats, diff) == 0 && stats) {
+        if (git_diff_stats_files_changed(stats) > 0 &&
+            git_diff_stats_to_buf(&text, stats, GIT_DIFF_STATS_FULL, (size_t)width) == 0 && text.ptr) {
+            [out appendFormat:@"%s", text.ptr];
+        }
+        git_diff_stats_free(stats);
+    }
+    git_buf_dispose(&text);
+}
+
+// Parses `--stat=<n>` into the width of the diffstat. NO for anything else after the `=`.
+static BOOL parseStatWidth(NSString *arg, NSUInteger *width) {
+    NSString *digits = [arg substringFromIndex:7];
+    if (!isDigits(digits)) return NO;
+    *width = (NSUInteger)[digits integerValue];
+    return YES;
+}
+
+// Appends what `log -p` and `log --stat` print for a commit, in git's order: the diffstat
+// (laid out for `statWidth` columns), then the patch. Both compare the commit's tree with
+// the first parent's (an empty tree for a root commit).
+static void printCommitDiff(git_repository *repo, git_commit *commit, BOOL patch, BOOL stat,
+                             NSUInteger statWidth, NSMutableString *out) {
     git_tree *newTree = NULL, *oldTree = NULL;
     git_commit *parent = NULL;
     git_diff *diff = NULL;
@@ -278,7 +395,8 @@ static void printCommitPatch(git_repository *repo, git_commit *commit, NSMutable
         git_commit_tree(&oldTree, parent);
     }
     if (git_diff_tree_to_tree(&diff, repo, oldTree, newTree, NULL) == 0 && diff) {
-        git_diff_print(diff, GIT_DIFF_FORMAT_PATCH, diffLineCallback, (__bridge void *)out);
+        if (stat) printStat(diff, statWidth, out);
+        if (patch) git_diff_print(diff, GIT_DIFF_FORMAT_PATCH, diffLineCallback, (__bridge void *)out);
         git_diff_free(diff);
     }
     if (oldTree) git_tree_free(oldTree);
@@ -713,20 +831,12 @@ static BOOL moveHead(git_repository *repo, const git_oid *target, NSString *mess
 }
 
 // `git diff --stat` between two trees (NULL is an empty tree), appended to `out`.
-// git2/diff.h: GIT_EXTERN(int) git_diff_get_stats(git_diff_stats **out, git_diff *diff); GIT_EXTERN(int) git_diff_stats_to_buf(git_buf *out, const git_diff_stats *stats, git_diff_stats_format_t format, size_t width); GIT_EXTERN(void) git_diff_stats_free(git_diff_stats *stats);
 static void printDiffStat(git_repository *repo, git_tree *oldTree, git_tree *newTree, NSMutableString *out) {
     git_diff *diff = NULL;
-    git_diff_stats *stats = NULL;
-    git_buf text;
-    memset(&text, 0, sizeof(text));
-    if (git_diff_tree_to_tree(&diff, repo, oldTree, newTree, NULL) == 0 && diff &&
-        git_diff_get_stats(&stats, diff) == 0 && stats &&
-        git_diff_stats_to_buf(&text, stats, GIT_DIFF_STATS_FULL, 80) == 0 && text.ptr) {
-        [out appendFormat:@"%s", text.ptr];
+    if (git_diff_tree_to_tree(&diff, repo, oldTree, newTree, NULL) == 0 && diff) {
+        printStat(diff, 80, out);
+        git_diff_free(diff);
     }
-    git_buf_dispose(&text);
-    if (stats) git_diff_stats_free(stats);
-    if (diff) git_diff_free(diff);
 }
 
 // Moves the current branch (or an unborn HEAD) onto `their` without a merge commit. Refuses,
@@ -1172,6 +1282,21 @@ static void runPush(git_repository *repo, NSArray<NSString *> *args, NSMutableSt
 
 // MARK: - config (shared by the repository and --global forms)
 
+// The value of a string variable of the live configuration `cfg`, nil when there is none.
+// git_config_get_string "can only be used on snapshot config objects" (git2/config.h) and
+// answers -1 on the live object that git_repository_config hands out, so the read goes
+// through a snapshot.
+// git2/config.h: GIT_EXTERN(int) git_config_snapshot(git_config **out, git_config *config); GIT_EXTERN(int) git_config_get_string(const char **out, const git_config *cfg, const char *name);
+static NSString *configValue(git_config *cfg, NSString *key) {
+    git_config *view = NULL;
+    const char *value = NULL;
+    if (!cfg || git_config_snapshot(&view, cfg) != 0 || !view) return nil;
+    git_config_get_string(&value, view, key.UTF8String);
+    NSString *result = value ? [NSString stringWithUTF8String:value] : nil;
+    git_config_free(view);
+    return result;
+}
+
 static void runConfig(git_config *cfg, NSArray<NSString *> *args, NSMutableString *out) {
     NSMutableArray<NSString *> *pos = [NSMutableArray array];
     BOOL list = NO, unset = NO;
@@ -1211,9 +1336,9 @@ static void runConfig(git_config *cfg, NSArray<NSString *> *args, NSMutableStrin
             [out appendFormat:@"%@=%@\n", pos[0], pos[1]];
         }
     } else if (pos.count == 1) {
-        const char *value = NULL;
-        if (git_config_get_string(&value, cfg, pos[0].UTF8String) == 0) {
-            [out appendFormat:@"%s\n", value ? value : ""];
+        NSString *value = configValue(cfg, pos[0]);
+        if (value) {
+            [out appendFormat:@"%@\n", value];
         } else {
             fail(out, [NSString stringWithFormat:@"config key not found: %@", pos[0]]);
         }
@@ -1250,6 +1375,8 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
     ensureGit();
     gExit = 0;
     gCancel = 0;
+    // `git -c` pairs are good for one command, as in git.
+    [gConfigOverrides removeAllObjects];
     NSMutableString *out = [NSMutableString string];
     if (gInitError) {
         fail(out, gInitError);
@@ -1261,13 +1388,26 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
     NSUInteger idx = [tokens[0] isEqualToString:@"git"] ? 1 : 0;
 
     // Global options an agent is likely to pass before the subcommand.
-    while (idx + 1 < tokens.count && [tokens[idx] hasPrefix:@"-"] && ![tokens[idx] isEqualToString:@"--version"]) {
+    while (idx < tokens.count && [tokens[idx] hasPrefix:@"-"] && ![tokens[idx] isEqualToString:@"--version"]) {
         NSString *flag = tokens[idx];
+        if (([flag isEqualToString:@"-C"] || [flag isEqualToString:@"-c"]) && idx + 1 >= tokens.count) {
+            errorLine(out, [NSString stringWithFormat:@"switch `%@' requires a value", flag]);
+            return out;
+        }
         if ([flag isEqualToString:@"-C"]) {
             NSString *dir = tokens[idx + 1];
             workDir = dir.isAbsolutePath ? dir : [cwd stringByAppendingPathComponent:dir];
             idx += 2;
         } else if ([flag isEqualToString:@"-c"]) {
+            // `git -c key=value`, kept for this command only (see gConfigOverrides).
+            NSString *pair = tokens[idx + 1];
+            NSRange eq = [pair rangeOfString:@"="];
+            if (!gConfigOverrides) gConfigOverrides = [NSMutableDictionary dictionary];
+            if (eq.location == NSNotFound) {
+                gConfigOverrides[canonicalConfigKey(pair)] = NSNull.null;
+            } else {
+                gConfigOverrides[canonicalConfigKey([pair substringToIndex:eq.location])] = [pair substringFromIndex:NSMaxRange(eq)];
+            }
             idx += 2;
         } else if ([flag isEqualToString:@"--no-pager"] || [flag isEqualToString:@"--no-optional-locks"] ||
                    [flag isEqualToString:@"--literal-pathspecs"]) {
@@ -1457,6 +1597,9 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
             } else {
                 [out appendFormat:@"%@\n", label];
             }
+            // Paths are relative to the current directory (status.relativePaths); the
+            // porcelain format is read by scripts and keeps repository-relative ones.
+            NSString *prefix = porcelain ? @"" : cwdPrefix(repo, workDir);
             for (size_t i = 0; i < n; i++) {
                 const git_status_entry *e = git_status_byindex(list, i);
                 if (!e) continue;
@@ -1469,7 +1612,7 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
                 char x = statusChar(e->status, YES);
                 char y = statusChar(e->status, NO);
                 if (e->status & GIT_STATUS_WT_NEW) { x = '?'; y = '?'; }
-                [out appendFormat:@"%c%c %@\n", x, y, path];
+                [out appendFormat:@"%c%c %@\n", x, y, pathRelativeToCwd(path, prefix)];
             }
             git_status_list_free(list);
         }
@@ -1500,6 +1643,15 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
         NSCharacterSet *wildcards = [NSCharacterSet characterSetWithCharactersInString:@"*?["];
         BOOL allFiles = specs.count > 0;
         for (NSString *p in specs) {
+            // A path outside the work tree ends the command, in git's words, before
+            // anything is staged.
+            NSString *relative = repoRelative(repo, workDir, p);
+            if (!relative) {
+                failWithStatus(out, [NSString stringWithFormat:@"%@: '%@' is outside repository at '%@'",
+                                      p, p, repoRoot(repo)], 128);
+                git_repository_free(repo);
+                return out;
+            }
             if ([p rangeOfCharacterFromSet:wildcards].location == NSNotFound) {
                 NSString *typed = p.isAbsolutePath ? p : [workDir stringByAppendingPathComponent:p];
                 BOOL isDir = NO;
@@ -1511,12 +1663,7 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
             } else {
                 allFiles = NO;
             }
-            NSString *r = repoRelative(repo, workDir, p);
-            if (!r) {
-                errorLine(out, [NSString stringWithFormat:@"'%@' is outside repository", p]);
-                continue;
-            }
-            [rel addObject:r];
+            [rel addObject:relative];
         }
         for (NSString *p in missing) {
             errorLine(out, [NSString stringWithFormat:@"pathspec '%@' did not match any files", p]);
@@ -1552,11 +1699,25 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
             if (rc != 0) {
                 fail(out, lastGitError());
             } else if (count == 0 && !all && !update && allFiles) {
-                // The paths exist but nothing was staged: they are ignored.
-                [out appendString:@"The following paths are ignored by one of your .gitignore files:\n"];
-                for (NSString *p in specs) [out appendFormat:@"%@\n", p];
-                [out appendString:@"hint: remove the pattern from .gitignore to add these files (git add -f is not supported)\n"];
-                gExit = 1;
+                // Nothing was staged. libgit2 reports only the paths whose entry changed, so a
+                // tracked file that is already up to date lands here too, and git says nothing
+                // for it. What is neither tracked nor changed is refused as ignored, in git's words.
+                NSMutableArray<NSString *> *ignored = [NSMutableArray array];
+                for (NSString *p in specs) {
+                    NSString *relative = repoRelative(repo, workDir, p);
+                    const git_index_entry *entry = relative ? git_index_get_bypath(index, relative.UTF8String, 0) : NULL;
+                    if (entry) continue;
+                    int isIgnored = 0;
+                    if (relative && git_ignore_path_is_ignored(&isIgnored, repo, relative.UTF8String) == 0 && isIgnored) {
+                        [ignored addObject:p];
+                    }
+                }
+                if (ignored.count) {
+                    [out appendString:@"The following paths are ignored by one of your .gitignore files:\n"];
+                    for (NSString *p in ignored) [out appendFormat:@"%@\n", p];
+                    [out appendString:@"hint: Use -f if you really want to add them (git add -f is not supported here)\n"];
+                    gExit = 1;
+                }
             } else if (git_index_write(index) != 0) {
                 fail(out, lastGitError());
             }
@@ -1577,9 +1738,10 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
             if ([a isEqualToString:@"--"]) { paths = [NSMutableArray array]; continue; }
             if ([a isEqualToString:@"--hard"] || [a isEqualToString:@"--mixed"] || [a isEqualToString:@"--soft"]) { mode = a; continue; }
             if ([a isEqualToString:@"-q"] || [a isEqualToString:@"--quiet"] || [a isEqualToString:@"--no-refresh"]) continue;
-            unsupported(out, a);
-            git_repository_free(repo);
-            return out;
+            // A revision (`git reset <rev>`) or a path (`git reset <path>`): which one it is
+            // is sorted out below.
+            [revs addObject:a];
+            continue;
         }
         git_object *target = NULL;
         BOOL pathForm = (paths != nil);
@@ -1612,6 +1774,12 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
             }
         }
         if (gExit == 0 && pathForm) {
+            // Without a revision the paths go back to HEAD, as in git. A NULL target would
+            // remove them from the index (git2/reset.h), which is only right for a path HEAD
+            // does not have, and for an unborn HEAD.
+            if (!target && git_revparse_single(&target, repo, "HEAD") != 0) {
+                target = NULL;
+            }
             NSMutableArray<NSString *> *rel = [NSMutableArray array];
             for (NSString *p in paths) {
                 NSString *r = repoRelative(repo, workDir, p);
@@ -1752,19 +1920,31 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
         }
         git_tree *parentTree = NULL;
         if (parent) git_commit_tree(&parentTree, parent);
+        // The author of the new commit: a `git -c user.name=... -c user.email=...` pair of
+        // this command first, then the repository and global configuration, then the
+        // fallback identity with its hint. A key given without `=` is a boolean to git:
+        // read as a string, that is git's "missing value" error, and nothing is committed.
+        const char *givenName = NULL, *givenEmail = NULL;
+        int hasName = configOverrideString(@"user.name", &givenName);
+        int hasEmail = configOverrideString(@"user.email", &givenEmail);
         if (amend && !parent) {
             fail(out, @"you have nothing to amend");
+        } else if (hasName < 0 || hasEmail < 0) {
+            fail(out, [NSString stringWithFormat:@"missing value for '%@'", hasName < 0 ? @"user.name" : @"user.email"]);
         } else if (!amend && !allowEmpty && parentTree && git_oid_equal(git_tree_id(tree), git_tree_id(parentTree))) {
             [out appendString:@"nothing to commit (use \"git add\" and/or \"git commit -a\")\n"];
             gExit = 1;
         } else {
             git_config *cfg = NULL;
             git_repository_config(&cfg, repo);
-            const char *name = NULL, *email = NULL;
-            if (cfg) {
-                git_config_get_string(&name, cfg, "user.name");
-                git_config_get_string(&email, cfg, "user.email");
-            }
+            NSString *configuredName = configValue(cfg, @"user.name");
+            NSString *configuredEmail = configValue(cfg, @"user.email");
+            const char *name = configuredName.UTF8String, *email = configuredEmail.UTF8String;
+            // `-c` wins over the configuration; the fallback only fills what neither has.
+            if (hasName > 0) name = givenName;
+            if (hasEmail > 0) email = givenEmail;
+            // Both halves came from `-c` or the configuration: no hint is needed.
+            BOOL identified = (name != NULL && email != NULL);
             git_signature *sig = NULL;
             if (git_signature_now(&sig, name ?: "OpenCode", email ?: "opencode@ios.local") != 0) {
                 fail(out, lastGitError());
@@ -1781,7 +1961,7 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
                 } else {
                     NSString *firstLine = [msg componentsSeparatedByString:@"\n"].firstObject ?: msg;
                     [out appendFormat:@"[%@ %@] %@\n", headDescription(repo) ?: @"HEAD", shortOID(&commitOid), firstLine];
-                    if (!name || !email) {
+                    if (!identified) {
                         [out appendString:@"hint: no user.name/user.email configured; committed as 'OpenCode <opencode@ios.local>'. Set your own with git config user.name \"Name\" and git config user.email \"you@example.com\"\n"];
                     }
                 }
@@ -1797,9 +1977,12 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
         return out;
     }
 
-    if ([sub isEqualToString:@"log"]) {
-        NSUInteger limit = 20;
-        BOOL oneLine = NO, patch = NO, all = NO, noMerges = NO, dashDash = NO, bad = NO;
+    // `git show` is `git log -p -1` of HEAD, or of the one revision it names.
+    const BOOL show = [sub isEqualToString:@"show"];
+    if (show || [sub isEqualToString:@"log"]) {
+        NSUInteger limit = show ? 1 : 20;
+        BOOL oneLine = NO, patch = show, stat = NO, all = NO, noMerges = NO, dashDash = NO, bad = NO;
+        NSUInteger statWidth = 80;
         NSString *rev = nil;
         for (NSUInteger i = 0; i < args.count && !bad; i++) {
             NSString *a = args[i];
@@ -1810,7 +1993,9 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
                     errorLine(out, [NSString stringWithFormat:@"switch `%@' requires a value", a]);
                     bad = YES; break;
                 }
-                limit = (NSUInteger)MAX(1, [args[++i] integerValue]);
+                // Read before MAX: a macro may evaluate its argument twice.
+                NSInteger count = [args[++i] integerValue];
+                limit = (NSUInteger)MAX(1, count);
                 continue;
             }
             if ([a hasPrefix:@"--max-count="]) { limit = (NSUInteger)MAX(1, [[a substringFromIndex:12] integerValue]); continue; }
@@ -1821,6 +2006,12 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
             if ([a isEqualToString:@"--oneline"] || [a isEqualToString:@"--pretty=oneline"] ||
                 [a isEqualToString:@"--format=oneline"]) { oneLine = YES; continue; }
             if ([a isEqualToString:@"-p"] || [a isEqualToString:@"-u"] || [a isEqualToString:@"--patch"]) { patch = YES; continue; }
+            if ([a isEqualToString:@"--stat"]) { stat = YES; continue; }
+            if ([a hasPrefix:@"--stat="]) {
+                if (!parseStatWidth(a, &statWidth)) { unsupported(out, a); bad = YES; break; }
+                stat = YES;
+                continue;
+            }
             if ([a isEqualToString:@"--all"]) { all = YES; continue; }
             if ([a isEqualToString:@"--no-merges"]) { noMerges = YES; continue; }
             if ([a isEqualToString:@"--decorate"] || [a isEqualToString:@"--no-decorate"] ||
@@ -1884,7 +2075,7 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
                      author && author->email ? author->email : "",
                      summary ?: ""];
                 }
-                if (patch) printCommitPatch(repo, c, out);
+                if (patch || stat) printCommitDiff(repo, c, patch, stat, statWidth, out);
                 git_commit_free(c);
                 shown++;
             }
@@ -1895,12 +2086,19 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
     }
 
     if ([sub isEqualToString:@"diff"]) {
-        BOOL cached = NO, dashDash = NO, bad = NO;
+        BOOL cached = NO, dashDash = NO, bad = NO, stat = NO;
+        NSUInteger statWidth = 80;
         NSMutableArray<NSString *> *pos = [NSMutableArray array];
         for (NSString *a in args) {
             if (dashDash) { unsupported(out, @"pathspec (git diff -- <path>)"); bad = YES; break; }
             if ([a isEqualToString:@"--"]) { dashDash = YES; continue; }
             if ([a isEqualToString:@"--cached"] || [a isEqualToString:@"--staged"]) { cached = YES; continue; }
+            if ([a isEqualToString:@"--stat"]) { stat = YES; continue; }
+            if ([a hasPrefix:@"--stat="]) {
+                if (!parseStatWidth(a, &statWidth)) { unsupported(out, a); bad = YES; break; }
+                stat = YES;
+                continue;
+            }
             if ([a isEqualToString:@"--no-color"] || [a isEqualToString:@"--color=never"] ||
                 [a isEqualToString:@"--minimal"] || [a isEqualToString:@"--patience"] ||
                 [a isEqualToString:@"--no-ext-diff"]) {
@@ -1957,8 +2155,14 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
             fail(out, lastGitError());
         }
         if (diff) {
-            int prc = git_diff_print(diff, GIT_DIFF_FORMAT_PATCH, diffLineCallback, (__bridge void *)out);
-            if (prc != 0 && prc != GIT_EUSER && gExit == 0) fail(out, lastGitError());
+            if (stat) {
+                // The paths of a diffstat are relative to the repository, as in git
+                // (diff.relative is off by default): the current directory plays no part.
+                printStat(diff, statWidth, out);
+            } else {
+                int prc = git_diff_print(diff, GIT_DIFF_FORMAT_PATCH, diffLineCallback, (__bridge void *)out);
+                if (prc != 0 && prc != GIT_EUSER && gExit == 0) fail(out, lastGitError());
+            }
             git_diff_free(diff);
         }
         if (oldTree) git_tree_free(oldTree);
@@ -2286,7 +2490,7 @@ static NSString *OCMGitRunCommand(NSString *command, NSString *cwd) {
         return out;
     }
 
-    [out appendFormat:@"git: '%@' is not supported on iOS (available: init, clone, fetch, pull, push, status, add, reset, commit, log, diff, branch, checkout, switch, rev-parse, remote, config, version)\n", sub];
+    [out appendFormat:@"git: '%@' is not supported on iOS (available: init, clone, fetch, pull, push, status, add, reset, commit, log, show, diff, branch, checkout, switch, rev-parse, remote, config, version)\n", sub];
     gExit = 1;
     git_repository_free(repo);
     return out;
