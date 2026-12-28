@@ -200,6 +200,53 @@ static void OCMBashArmCrashReporter(void) {
     }
 }
 
+// MARK: - fd watch (diagnostics)
+
+typedef struct {
+    FILE *input;
+    int fds[3];
+    _Atomic(int) *done;
+} OCMBashWatch;
+
+static void *OCMBashWatchMain(void *argument) {
+    OCMBashWatch *watch = (OCMBashWatch *)argument;
+    int lastFD[3] = {-2, -2, -2};
+    int lastFileno = -2;
+    int reported = 0;
+    for (int spins = 0; spins < 20000 && reported < 12; spins++) {
+        if (atomic_load(watch->done)) break;
+        int fdflags[3];
+        for (int i = 0; i < 3; i++) fdflags[i] = fcntl(watch->fds[i], F_GETFD);
+        int fno = watch->input != NULL ? fileno(watch->input) : -2;
+        BOOL changed = NO;
+        for (int i = 0; i < 3; i++) {
+            if (fdflags[i] != lastFD[i]) { changed = YES; lastFD[i] = fdflags[i]; }
+        }
+        if (fno != lastFileno) { changed = YES; lastFileno = fno; }
+        if (changed) {
+            NSLog(@"[fdwatch] t=%d us: fds %d/%d/%d F_GETFD %d %d %d; fileno(stdin FILE*)=%d; pid thread %ld",
+                  spins * 50, watch->fds[0], watch->fds[1], watch->fds[2], fdflags[0], fdflags[1], fdflags[2], fno,
+                  (intptr_t)ios_getThreadId(ios_currentPid()));
+            reported++;
+        }
+        usleep(50);
+    }
+    free(watch);
+    return NULL;
+}
+
+static void OCMBashStartWatch(FILE *input, FILE *output, FILE *error, _Atomic(int) *done) {
+    OCMBashWatch *watch = malloc(sizeof(OCMBashWatch));
+    watch->input = input;
+    watch->fds[0] = fileno(input);
+    watch->fds[1] = fileno(output);
+    watch->fds[2] = fileno(error);
+    watch->done = done;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, OCMBashWatchMain, watch) == 0) pthread_detach(thread);
+    else free(watch);
+}
+
 // MARK: - Streams and environment
 
 static FILE *OCMBashStreamForDescriptor(int32_t descriptor, const char *mode, const char *fallbackMode) {
@@ -285,6 +332,7 @@ static void *OCMBashJoinMain(void *argument) {
     int32_t _rawStatus;
     _Atomic(int) _stopSignal;
     _Atomic(int) _joined;
+    _Atomic(int) _watchDone;
     pthread_t _owner;
     // Whether ios_system left the command's thread joinable: it keeps the first thread of a
     // session ("the last thread") to be joined later and detaches the others. Joining it
@@ -312,6 +360,8 @@ static void *OCMBashJoinMain(void *argument) {
         _joinable = joinable;
         atomic_store(&_stopSignal, 0);
         atomic_store(&_joined, 0);
+        atomic_store(&_watchDone, 0);
+        OCMBashStartWatch(input, output, error, &_watchDone);
     }
     return self;
 }
@@ -454,6 +504,8 @@ static void *OCMBashJoinMain(void *argument) {
         }
     }
 
+    atomic_store(&_watchDone, 1);
+    usleep(2000);  // the watcher must be done with the FILE* before it is closed
     [_lock lock];
     if (abandoned) {
         _abandoned = YES;
