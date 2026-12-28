@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <execinfo.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -395,8 +396,15 @@ static void *OCMBashJoinMain(void *argument) {
     BOOL abandoned = NO;
     BOOL lost = NO;
     pthread_t thread = 0;
+    int probeFD = _input != NULL ? fileno(_input) : -1;
+    int probeSpins = 0;
     for (;;) {
         thread = ios_getThreadId(_processID);
+        if (probeFD >= 0 && (probeSpins++ % 50) == 0) {
+            int flags = fcntl(probeFD, F_GETFL);
+            int fdflags = fcntl(probeFD, F_GETFD);
+            NSLog(@"[fd] wait pid %d: stdin fd %d -> F_GETFL %d (%s) F_GETFD %d", _processID, probeFD, flags, flags < 0 ? strerror(errno) : "ok", fdflags);
+        }
         if ((intptr_t)thread == 0) break;
         // A short command ends before ios_system returns, and its cleanup clears the
         // session's "last thread" before the spawner could read it: the thread is taken
