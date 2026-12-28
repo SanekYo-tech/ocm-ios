@@ -5,6 +5,8 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
+#include <sys/stat.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -213,24 +215,33 @@ static void *OCMBashWatchMain(void *argument) {
     int lastFD[3] = {-2, -2, -2};
     int lastFileno = -2;
     int reported = 0;
-    for (int spins = 0; spins < 20000 && reported < 12; spins++) {
+    long samples = 0;
+    for (int spins = 0; spins < 40000 && reported < 12; spins++) {
         if (atomic_load(watch->done)) break;
-        int fdflags[3];
-        for (int i = 0; i < 3; i++) fdflags[i] = fcntl(watch->fds[i], F_GETFD);
+        samples++;
+        int fdflags[3], fl[3], types[3];
+        for (int i = 0; i < 3; i++) {
+            fdflags[i] = fcntl(watch->fds[i], F_GETFD);
+            fl[i] = fcntl(watch->fds[i], F_GETFL);
+            struct stat st;
+            types[i] = fstat(watch->fds[i], &st) == 0 ? (int)(st.st_mode & S_IFMT) : -1;
+        }
         int fno = watch->input != NULL ? fileno(watch->input) : -2;
         BOOL changed = NO;
         for (int i = 0; i < 3; i++) {
-            if (fdflags[i] != lastFD[i]) { changed = YES; lastFD[i] = fdflags[i]; }
+            int key = fdflags[i] * 100000 + (fl[i] + 1) * 100 + (types[i] + 1);
+            if (key != lastFD[i]) { changed = YES; lastFD[i] = key; }
         }
         if (fno != lastFileno) { changed = YES; lastFileno = fno; }
         if (changed) {
-            NSLog(@"[fdwatch] t=%d us: fds %d/%d/%d F_GETFD %d %d %d; fileno(stdin FILE*)=%d; pid thread %ld",
-                  spins * 50, watch->fds[0], watch->fds[1], watch->fds[2], fdflags[0], fdflags[1], fdflags[2], fno,
-                  (intptr_t)ios_getThreadId(ios_currentPid()));
+            NSLog(@"[fdwatch] sample %ld: fds %d/%d/%d F_GETFD %d %d %d F_GETFL %d %d %d type %d %d %d; fileno(stdin FILE*)=%d",
+                  samples, watch->fds[0], watch->fds[1], watch->fds[2], fdflags[0], fdflags[1], fdflags[2],
+                  fl[0], fl[1], fl[2], types[0], types[1], types[2], fno);
             reported++;
         }
-        usleep(50);
+        sched_yield();
     }
+    NSLog(@"[fdwatch] done after %ld samples", samples);
     free(watch);
     return NULL;
 }
@@ -251,7 +262,7 @@ static void OCMBashStartWatch(FILE *input, FILE *output, FILE *error, _Atomic(in
 
 static FILE *OCMBashStreamForDescriptor(int32_t descriptor, const char *mode, const char *fallbackMode) {
     if (descriptor >= 0) {
-        int copy = dup(descriptor);
+        int copy = fcntl(descriptor, F_DUPFD, 256);
         if (copy >= 0) {
             FILE *stream = fdopen(copy, mode);
             if (stream != NULL) return stream;
