@@ -1,4 +1,5 @@
 #import "BashShellShim.h"
+#import "OCMFdProbe.h"
 #import <ios_system/ios_system.h>
 
 #include <errno.h>
@@ -62,6 +63,7 @@ static void OCMBashSetup(void) {
         sigemptyset(&stop.sa_mask);
         stop.sa_flags = 0;
         sigaction(SIGUSR1, &stop, NULL);
+        OCMFdProbeInstall();
     });
 }
 
