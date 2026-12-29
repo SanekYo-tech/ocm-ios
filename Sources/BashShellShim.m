@@ -538,7 +538,12 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
     ios_IsMainThread(false);
     pid_t pid = 0;
     for (int attempt = 0; attempt < kOCMBashForkAttempts; attempt++) {
+        // The fork records a directory for ios_system's end-of-command reset; a spawn records
+        // one that does not exist, so the reset cannot move a stage that changed the directory
+        // itself while a pipeline ran (see BashIosSystemFixes.h).
+        OCMIosSystemFixesBeginFork();
         pid = ios_fork();
+        OCMIosSystemFixesEndFork();
         if (pid > 0 && ios_currentPid() == pid && (intptr_t)ios_getThreadId(pid) == -1) break;
         // The cleanup of a command that ended while this fork was in progress moved the
         // "current pid" under it (ios_system keeps one global and the cleanup writes it

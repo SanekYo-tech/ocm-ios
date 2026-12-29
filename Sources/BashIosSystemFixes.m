@@ -10,7 +10,9 @@
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
+#include <string.h>
 #include <sys/mman.h>
+#include <sys/param.h>
 #include <unistd.h>
 
 // Older SDK headers leave this flag out.
@@ -18,13 +20,20 @@
 #define INDIRECT_SYMBOL_ABSOLUTE 0x40000000
 #endif
 
+// Deprecated in POSIX but declared by libc on Darwin; declared here too so the hook's type
+// does not depend on the feature macros of the translation unit.
+extern char *getwd(char *);
+
 // The real functions, found once before any pointer is rewritten.
 static off_t (*gRealLseek)(int, off_t, int);
 static int (*gRealFsync)(int);
 static int (*gRealFflush)(FILE *);
+static char *(*gRealGetwd)(char *);
 
 // Set on a spawning thread for the duration of its ios_system() call.
 static _Thread_local BOOL gSpawning = NO;
+// Set on a spawning thread for the duration of its ios_fork() call.
+static _Thread_local BOOL gForking = NO;
 
 // MARK: - The WebAssembly layer's standard descriptors
 
@@ -70,6 +79,22 @@ static int OCMSpawnerFflush(FILE *stream) {
     return gRealFflush(stream);
 }
 
+// MARK: - The directory the fork records
+
+// ios_fork() stores getwd() for the pid, and cleanup_function() -> ios_releaseThread() ends every
+// command with chdir() to that directory. In a pipeline the stages run at the same time, so that
+// end moves a stage that changed the directory itself (tar -x -C out) back out of it. The fork
+// of a spawn records a path that cannot exist: the chdir of the reset then fails with ENOENT and
+// the directory stays where the running command put it. The spawner sets the directory for
+// every command itself, and the shell puts the workspace back at the end of a job.
+static char *OCMSpawnerGetwd(char *buffer) {
+    if (gForking && buffer != NULL) {
+        strlcpy(buffer, "/dev/null/ocm-command-cwd", MAXPATHLEN);
+        return buffer;
+    }
+    return gRealGetwd(buffer);
+}
+
 // MARK: - Rewriting the symbol pointers
 
 typedef struct {
@@ -82,6 +107,7 @@ static const OCIosRebind kFixes[] = {
     {"/shell.framework/", "lseek", (void *)OCMWasiLseek},
     {"/shell.framework/", "fsync", (void *)OCMWasiFsync},
     {"/ios_system.framework/", "fflush", (void *)OCMSpawnerFflush},
+    {"/ios_system.framework/", "getwd", (void *)OCMSpawnerGetwd},
 };
 
 static void OCIosWritePointer(void **slot, void *value, BOOL readOnly) {
@@ -182,7 +208,8 @@ void OCMIosSystemFixesInstall(void) {
         gRealLseek = (off_t (*)(int, off_t, int))dlsym(RTLD_NEXT, "lseek");
         gRealFsync = (int (*)(int))dlsym(RTLD_NEXT, "fsync");
         gRealFflush = (int (*)(FILE *))dlsym(RTLD_NEXT, "fflush");
-        if (gRealLseek == NULL || gRealFsync == NULL || gRealFflush == NULL) return;
+        gRealGetwd = (char *(*)(char *))dlsym(RTLD_NEXT, "getwd");
+        if (gRealLseek == NULL || gRealFsync == NULL || gRealFflush == NULL || gRealGetwd == NULL) return;
         _dyld_register_func_for_add_image(OCIosFixesRebindImage);
     });
 }
@@ -195,10 +222,20 @@ void OCMIosSystemFixesEndSpawn(void) {
     gSpawning = NO;
 }
 
+void OCMIosSystemFixesBeginFork(void) {
+    gForking = YES;
+}
+
+void OCMIosSystemFixesEndFork(void) {
+    gForking = NO;
+}
+
 #else
 
 void OCMIosSystemFixesInstall(void) {}
 void OCMIosSystemFixesBeginSpawn(void) {}
 void OCMIosSystemFixesEndSpawn(void) {}
+void OCMIosSystemFixesBeginFork(void) {}
+void OCMIosSystemFixesEndFork(void) {}
 
 #endif

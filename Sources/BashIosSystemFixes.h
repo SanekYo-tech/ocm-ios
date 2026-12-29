@@ -20,11 +20,25 @@ NS_ASSUME_NONNULL_BEGIN
 ///    producer of that input has to be spawned: `python3 -c ... | head -1` could deadlock for
 ///    good. The spawner has written nothing into these buffers itself, and the streams are
 ///    flushed and closed by its own wait, so on a spawning thread that final flush is skipped.
+///
+/// 3. `ios_fork()` records the process directory with `getwd()`, and the cleanup of every
+///    command ends with `chdir()` back to the directory recorded by its fork. A pipeline runs
+///    its stages at the same time, so that reset lands in the middle of a stage that changed
+///    the directory itself: in `gzip -dc a.tgz | tar -x -C out` the end of gzip moved tar out
+///    of `out` again and the files were extracted into the job directory. The fork of a spawn
+///    records a directory that does not exist, which leaves that reset with nothing to change;
+///    the spawner sets the directory of every command itself.
 void OCMIosSystemFixesInstall(void);
 
 /// Marks the calling thread as inside the `ios_system()` call of a spawn, for the duration of
 /// that call: the final flush of the command's streams is skipped on this thread meanwhile.
 void OCMIosSystemFixesBeginSpawn(void);
 void OCMIosSystemFixesEndSpawn(void);
+
+/// Marks the calling thread as inside the `ios_fork()` call of a spawn, for the duration of
+/// that call: the directory the fork records for the end-of-command reset is one that does not
+/// exist, so the reset changes nothing.
+void OCMIosSystemFixesBeginFork(void);
+void OCMIosSystemFixesEndFork(void);
 
 NS_ASSUME_NONNULL_END
