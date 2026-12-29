@@ -352,7 +352,9 @@ class BashAppProcess: BashAppTracked, @unchecked Sendable {
     func stopHook() {}
 
     func start() {
-        Thread.detachNewThread { [self] in
+        // `bash -c` and `sh` run the BashCore interpreter on this thread: it needs the large
+        // stack like the jobs of the terminal do (see startThreadWithLargeStack).
+        startThreadWithLargeStack { [self] in
             let status = self.run()
             self.complete(exitCode: status)
         }
