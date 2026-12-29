@@ -28,6 +28,11 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+// Older SDK headers leave this flag out.
+#ifndef INDIRECT_SYMBOL_ABSOLUTE
+#define INDIRECT_SYMBOL_ABSOLUTE 0x40000000
+#endif
+
 static int (*gRealFileno)(FILE *);
 static ssize_t (*gRealReadv)(int, const struct iovec *, int);
 static int (*gRealClose)(int);
@@ -104,13 +109,15 @@ static const OCMRebind kOtherRebinds[] = {
     {"fclose", (void *)OCMProbeFclose},
 };
 
-static void OCMProbeWritePointer(void **slot, void *value) {
-    uintptr_t pageSize = (uintptr_t)getpagesize();
-    uintptr_t page = (uintptr_t)slot & ~(pageSize - 1);
-    if (mprotect((void *)page, pageSize, PROT_READ | PROT_WRITE) != 0) {
+static void OCMProbeWritePointer(void **slot, void *value, BOOL readOnly) {
+    if (!readOnly) {
         *slot = value;
         return;
     }
+    // __DATA_CONST is mapped read-only once dyld is done with it: open the page, write, close it.
+    uintptr_t pageSize = (uintptr_t)getpagesize();
+    uintptr_t page = (uintptr_t)slot & ~(pageSize - 1);
+    if (mprotect((void *)page, pageSize, PROT_READ | PROT_WRITE) != 0) return;
     *slot = value;
     (void)mprotect((void *)page, pageSize, PROT_READ);
 }
@@ -168,6 +175,7 @@ static void OCMProbeRebindImage(const struct mach_header *header, intptr_t slide
         const struct load_command *command = (const struct load_command *)cursor;
         if (command->cmd == LC_SEGMENT_64) {
             const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
+            BOOL readOnly = strcmp(segment->segname, "__DATA_CONST") == 0;
             const struct section_64 *section = (const struct section_64 *)((uintptr_t)segment + sizeof(struct segment_command_64));
             for (uint32_t s = 0; s < segment->nsects; s++, section++) {
                 uint8_t type = section->flags & SECTION_TYPE;
@@ -182,7 +190,7 @@ static void OCMProbeRebindImage(const struct mach_header *header, intptr_t slide
                         if (strcmp(name + 1, rebinds[r].name) != 0) continue;
                         void **slot = (void **)((uintptr_t)slide + section->addr + index * sizeof(void *));
                         if (*slot != rebinds[r].replacement) {
-                            OCMProbeWritePointer(slot, rebinds[r].replacement);
+                            OCMProbeWritePointer(slot, rebinds[r].replacement, readOnly);
                             replaced++;
                         }
                     }
