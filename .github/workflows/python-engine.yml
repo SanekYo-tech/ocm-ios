@@ -143,7 +143,7 @@ jobs:
 
       - name: Collect the artifacts of the build
         if: steps.release.outputs.exists != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-ios-static
           path: ${{ runner.temp }}/python-engine/out/*
@@ -153,7 +153,7 @@ jobs:
       - name: Collect the logs
         # Tens of thousands of lines per target: kept for two weeks, not printed.
         if: always() && steps.release.outputs.exists != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-ios-static-logs
           path: ${{ runner.temp }}/python-engine/logs/*
@@ -239,7 +239,7 @@ jobs:
           if [ -f "$RUNNER_TEMP/python-wheels/out/summary.md" ]; then cat "$RUNNER_TEMP/python-wheels/out/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
 
       - name: Collect the wheelhouse
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheelhouse-ios
           path: ${{ runner.temp }}/python-wheels/release/*
@@ -248,7 +248,7 @@ jobs:
 
       - name: Collect the logs
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheelhouse-ios-logs
           path: ${{ runner.temp }}/python-wheels/logs/*
