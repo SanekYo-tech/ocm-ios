@@ -49,6 +49,16 @@ final class ShellActivity: ObservableObject, @unchecked Sendable {
 
 // MARK: - Runner
 
+/// Runs `body` on a thread with the stack of the main thread (8 MB). The shell recurses for
+/// every nested `$(…)`, subshell and function call -- about 36 KB of stack per level -- and a
+/// libdispatch worker thread has only 512 KB, which sixteen levels overrun; bash itself runs
+/// on the main thread's 8 MB. Every thread that runs the interpreter starts here.
+func startThreadWithLargeStack(_ body: @escaping @Sendable () -> Void) {
+    let thread = Thread(block: body)
+    thread.stackSize = 8 << 20
+    thread.start()
+}
+
 /// Runs shell scripts on BashCore. Each job is one `BashInterpreter` over the app workspace:
 /// app commands (python, git, sh/bash, tail -f, nc, sleep, which) and the ios_system ones
 /// run through `BashAppProcessSpawner`, the file system is `BashAppFileSystem` and the
@@ -67,7 +77,6 @@ final class ShellRunner: @unchecked Sendable {
     private let lock = NSLock()
     private var waiting: [ShellJob] = []
     private var running: ShellJob?
-    private let worker = DispatchQueue(label: "app.opencodemob.shell.jobs", qos: .utility)
 
     private static let initLock = NSLock()
     private static var initialized = false
@@ -158,7 +167,7 @@ final class ShellRunner: @unchecked Sendable {
         running = next
         lock.unlock()
         activity.markRunning(next.id)
-        worker.async { [self] in
+        startThreadWithLargeStack { [self] in
             finish(next, perform(next))
         }
     }

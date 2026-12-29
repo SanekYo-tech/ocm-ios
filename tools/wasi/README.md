@@ -233,6 +233,24 @@ The WASI layer of the fork:
   stdout to another file (wasi-libc's `freopen()` dies with "missing imported
   function"), and `dup`/`dup2` do not exist in wasi-libc. A program that
   reads a file operand must open it on a descriptor of its own.
+* **stdio, the two exceptions**: `fd_tell` and `fd_sync` are the only WASI
+  calls of the fork that do *not* map 0/1/2 - they call `lseek(fd, 0, SEEK_CUR)`
+  and `fsync(fd)` on the raw number, i.e. on the app's own descriptors, which
+  cannot be sought. Every GNU tool built on gnulib calls `fd_tell(0)` when it
+  closes a standard input it has read (`rpl_fclose` ->
+  `lseek(fileno(stdin), 0, SEEK_CUR)` -> `ftello`), and ends with
+  `cut.wasm3: -: Bad file descriptor` and exit status 1 although it consumed
+  all of its input (`python3 -c ... | cut -d: -f2`); with a seekable app
+  descriptor 0 the same place says "Illegal seek" instead. Under wasmtime
+  `fd_tell(0)` on a pipe answers `ESPIPE`, and gnulib's `fclose` takes that
+  for "not seekable, skip the flush" and returns the plain `fclose` result.
+  The app reproduces that answer: `Sources/BashIosSystemFixes.m` rewrites the
+  `lseek` and `fsync` symbol pointers of `shell.framework` when ios_system
+  loads it, so that both calls see `fileno(thread_stdin/stdout/stderr)` like
+  every other call does. (The same file skips, on the spawning thread, the
+  `fflush()` of the command's streams that `ios_system()` ends with: a
+  command blocked on its input holds that stream's lock, and the spawner
+  waiting for it holds the locks the next stage needs.)
 * **environment**: `environ_get` returns `environmentVariables(ios_currentPid())`,
   the session's environment as maintained by `ios_setenv`/`setenv`. `PATH`,
   `HOME`, `LANG`, `PWD` ... are visible; `export VAR=x cmd` works.

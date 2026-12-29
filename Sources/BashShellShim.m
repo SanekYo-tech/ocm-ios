@@ -1,4 +1,5 @@
 #import "BashShellShim.h"
+#import "BashIosSystemFixes.h"
 #import <ios_system/ios_system.h>
 
 #include <errno.h>
@@ -59,6 +60,9 @@ static void OCMBashSetup(void) {
         sigemptyset(&stop.sa_mask);
         stop.sa_flags = 0;
         sigaction(SIGUSR1, &stop, NULL);
+        // Two behaviours of ios_system are corrected for its frameworks; the sooner the
+        // corrections are in place, the fewer commands run without them.
+        OCMIosSystemFixesInstall();
     });
 }
 
@@ -534,7 +538,12 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
     ios_IsMainThread(false);
     pid_t pid = 0;
     for (int attempt = 0; attempt < kOCMBashForkAttempts; attempt++) {
+        // The fork records a directory for ios_system's end-of-command reset; a spawn records
+        // one that does not exist, so the reset cannot move a stage that changed the directory
+        // itself while a pipeline ran (see BashIosSystemFixes.h).
+        OCMIosSystemFixesBeginFork();
         pid = ios_fork();
+        OCMIosSystemFixesEndFork();
         if (pid > 0 && ios_currentPid() == pid && (intptr_t)ios_getThreadId(pid) == -1) break;
         // The cleanup of a command that ended while this fork was in progress moved the
         // "current pid" under it (ios_system keeps one global and the cleanup writes it
@@ -570,7 +579,9 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
     // Reading it right here, on the thread that has this session selected, names our thread;
     // a session that already had one gets a detached thread, which must not be joined.
     pthread_t previousLast = ios_getLastThreadId();
+    OCMIosSystemFixesBeginSpawn();
     int result = ios_system(commandLine.UTF8String ?: "");
+    OCMIosSystemFixesEndSpawn();
     pthread_t last = ios_getLastThreadId();
     BOOL joinable = (intptr_t)previousLast == 0;
     pthread_t thread = (joinable && last != previousLast && (intptr_t)last > 0) ? last : 0;
