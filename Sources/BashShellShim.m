@@ -1,5 +1,5 @@
 #import "BashShellShim.h"
-#import "BashWasiStreams.h"
+#import "BashIosSystemFixes.h"
 #import <ios_system/ios_system.h>
 
 #include <errno.h>
@@ -60,10 +60,9 @@ static void OCMBashSetup(void) {
         sigemptyset(&stop.sa_mask);
         stop.sa_flags = 0;
         sigaction(SIGUSR1, &stop, NULL);
-        // The WebAssembly layer of ios_system addresses the standard descriptors of a command
-        // wrongly in two of its calls; the sooner the correction is in place, the fewer
-        // commands run without it.
-        OCMWasiStreamsInstall();
+        // Two behaviours of ios_system are corrected for its frameworks; the sooner the
+        // corrections are in place, the fewer commands run without them.
+        OCMIosSystemFixesInstall();
     });
 }
 
@@ -575,7 +574,9 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
     // Reading it right here, on the thread that has this session selected, names our thread;
     // a session that already had one gets a detached thread, which must not be joined.
     pthread_t previousLast = ios_getLastThreadId();
+    OCMIosSystemFixesBeginSpawn();
     int result = ios_system(commandLine.UTF8String ?: "");
+    OCMIosSystemFixesEndSpawn();
     pthread_t last = ios_getLastThreadId();
     BOOL joinable = (intptr_t)previousLast == 0;
     pthread_t thread = (joinable && last != previousLast && (intptr_t)last > 0) ? last : 0;

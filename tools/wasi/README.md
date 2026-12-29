@@ -244,10 +244,13 @@ The WASI layer of the fork:
   descriptor 0 the same place says "Illegal seek" instead. Under wasmtime
   `fd_tell(0)` on a pipe answers `ESPIPE`, and gnulib's `fclose` takes that
   for "not seekable, skip the flush" and returns the plain `fclose` result.
-  The app reproduces that answer: `Sources/BashWasiStreams.m` rewrites the
+  The app reproduces that answer: `Sources/BashIosSystemFixes.m` rewrites the
   `lseek` and `fsync` symbol pointers of `shell.framework` when ios_system
   loads it, so that both calls see `fileno(thread_stdin/stdout/stderr)` like
-  every other call does.
+  every other call does. (The same file skips, on the spawning thread, the
+  `fflush()` of the command's streams that `ios_system()` ends with: a
+  command blocked on its input holds that stream's lock, and the spawner
+  waiting for it holds the locks the next stage needs.)
 * **environment**: `environ_get` returns `environmentVariables(ios_currentPid())`,
   the session's environment as maintained by `ios_setenv`/`setenv`. `PATH`,
   `HOME`, `LANG`, `PWD` ... are visible; `export VAR=x cmd` works.

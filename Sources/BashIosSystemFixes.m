@@ -1,4 +1,4 @@
-#import "BashWasiStreams.h"
+#import "BashIosSystemFixes.h"
 
 #import <Foundation/Foundation.h>
 #import <ios_system/ios_system.h>
@@ -18,8 +18,15 @@
 #define INDIRECT_SYMBOL_ABSOLUTE 0x40000000
 #endif
 
-static off_t (*gWasiRealLseek)(int, off_t, int);
-static int (*gWasiRealFsync)(int);
+// The real functions, found once before any pointer is rewritten.
+static off_t (*gRealLseek)(int, off_t, int);
+static int (*gRealFsync)(int);
+static int (*gRealFflush)(FILE *);
+
+// Set on a spawning thread for the duration of its ios_system() call.
+static _Thread_local BOOL gSpawning = NO;
+
+// MARK: - The WebAssembly layer's standard descriptors
 
 // The descriptor a WASI call of the WebAssembly layer names: 0, 1 and 2 are the streams of the
 // command running on this thread -- the mapping ios_system applies for its other calls -- and
@@ -41,25 +48,43 @@ static int OCMWasiDescriptor(int descriptor) {
 // file answers its position. Without the mapping this reached the app's own descriptor 0, which
 // cannot be sought, and a tool closing its standard input ended with "Bad file descriptor".
 static off_t OCMWasiLseek(int descriptor, off_t offset, int whence) {
-    return gWasiRealLseek(OCMWasiDescriptor(descriptor), offset, whence);
+    return gRealLseek(OCMWasiDescriptor(descriptor), offset, whence);
 }
 
 // fd_sync.
 static int OCMWasiFsync(int descriptor) {
-    return gWasiRealFsync(OCMWasiDescriptor(descriptor));
+    return gRealFsync(OCMWasiDescriptor(descriptor));
 }
 
+// MARK: - The spawner's final flush
+
+// ios_system() flushes the command's streams on the spawning thread, right after starting the
+// command. The command holds the lock of a stream it is blocked on, so that flush would wait
+// for the command while the spawner holds the spawn locks the next command needs (its writer).
+// Nothing of the spawner's own is in these buffers, and its wait closes the streams, which
+// flushes them: the flush is skipped here, on the spawning thread, for the command's streams.
+static int OCMSpawnerFflush(FILE *stream) {
+    if (gSpawning && (stream == thread_stdin || stream == thread_stdout || stream == thread_stderr)) {
+        return 0;
+    }
+    return gRealFflush(stream);
+}
+
+// MARK: - Rewriting the symbol pointers
+
 typedef struct {
+    const char *framework;
     const char *name;
     void *replacement;
-} OCMWasiRebind;
+} OCIosRebind;
 
-static const OCMWasiRebind kWasiRebinds[] = {
-    {"lseek", (void *)OCMWasiLseek},
-    {"fsync", (void *)OCMWasiFsync},
+static const OCIosRebind kFixes[] = {
+    {"/shell.framework/", "lseek", (void *)OCMWasiLseek},
+    {"/shell.framework/", "fsync", (void *)OCMWasiFsync},
+    {"/ios_system.framework/", "fflush", (void *)OCMSpawnerFflush},
 };
 
-static void OCMWasiWritePointer(void **slot, void *value, BOOL readOnly) {
+static void OCIosWritePointer(void **slot, void *value, BOOL readOnly) {
     if (!readOnly) {
         *slot = value;
         return;
@@ -74,7 +99,7 @@ static void OCMWasiWritePointer(void **slot, void *value, BOOL readOnly) {
 
 // Called by dyld for every image already loaded and for each one loaded later; ios_system loads
 // shell.framework when the first WebAssembly command runs.
-static void OCMWasiRebindImage(const struct mach_header *header, intptr_t slide) {
+static void OCIosFixesRebindImage(const struct mach_header *header, intptr_t slide) {
     const struct mach_header_64 *header64 = (const struct mach_header_64 *)header;
     if (header64->magic != MH_MAGIC_64) return;
     const char *path = NULL;
@@ -85,7 +110,17 @@ static void OCMWasiRebindImage(const struct mach_header *header, intptr_t slide)
             break;
         }
     }
-    if (path == NULL || strstr(path, "/shell.framework/") == NULL) return;
+    if (path == NULL) return;
+    const OCIosRebind *fixes = NULL;
+    size_t count = 0;
+    for (size_t f = 0; f < sizeof(kFixes) / sizeof(kFixes[0]); f++) {
+        if (strstr(path, kFixes[f].framework) != NULL) {
+            fixes = kFixes;
+            count = sizeof(kFixes) / sizeof(kFixes[0]);
+            break;
+        }
+    }
+    if (fixes == NULL) return;
 
     const struct symtab_command *symtab = NULL;
     const struct dysymtab_command *dysymtab = NULL;
@@ -121,17 +156,17 @@ static void OCMWasiRebindImage(const struct mach_header *header, intptr_t slide)
             for (uint32_t s = 0; s < segment->nsects; s++, section++) {
                 uint8_t type = section->flags & SECTION_TYPE;
                 if (type != S_LAZY_SYMBOL_POINTERS && type != S_NON_LAZY_SYMBOL_POINTERS) continue;
-                size_t count = section->size / sizeof(void *);
-                for (size_t index = 0; index < count; index++) {
+                size_t entries = section->size / sizeof(void *);
+                for (size_t index = 0; index < entries; index++) {
                     uint32_t symbolIndex = indirect[section->reserved1 + index];
                     if (symbolIndex & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABSOLUTE)) continue;
                     const char *name = strings + symbols[symbolIndex].n_un.n_strx;
                     if (name == NULL || name[0] != '_') continue;
-                    for (size_t r = 0; r < sizeof(kWasiRebinds) / sizeof(kWasiRebinds[0]); r++) {
-                        if (strcmp(name + 1, kWasiRebinds[r].name) != 0) continue;
+                    for (size_t r = 0; r < count; r++) {
+                        if (strcmp(name + 1, fixes[r].name) != 0) continue;
                         void **slot = (void **)((uintptr_t)slide + section->addr + index * sizeof(void *));
-                        if (*slot != kWasiRebinds[r].replacement) {
-                            OCMWasiWritePointer(slot, kWasiRebinds[r].replacement, readOnly);
+                        if (*slot != fixes[r].replacement) {
+                            OCIosWritePointer(slot, fixes[r].replacement, readOnly);
                         }
                     }
                 }
@@ -141,18 +176,29 @@ static void OCMWasiRebindImage(const struct mach_header *header, intptr_t slide)
     }
 }
 
-void OCMWasiStreamsInstall(void) {
+void OCMIosSystemFixesInstall(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        gWasiRealLseek = (off_t (*)(int, off_t, int))dlsym(RTLD_NEXT, "lseek");
-        gWasiRealFsync = (int (*)(int))dlsym(RTLD_NEXT, "fsync");
-        if (gWasiRealLseek == NULL || gWasiRealFsync == NULL) return;
-        _dyld_register_func_for_add_image(OCMWasiRebindImage);
+        gRealLseek = (off_t (*)(int, off_t, int))dlsym(RTLD_NEXT, "lseek");
+        gRealFsync = (int (*)(int))dlsym(RTLD_NEXT, "fsync");
+        gRealFflush = (int (*)(FILE *))dlsym(RTLD_NEXT, "fflush");
+        if (gRealLseek == NULL || gRealFsync == NULL || gRealFflush == NULL) return;
+        _dyld_register_func_for_add_image(OCIosFixesRebindImage);
     });
+}
+
+void OCMIosSystemFixesBeginSpawn(void) {
+    gSpawning = YES;
+}
+
+void OCMIosSystemFixesEndSpawn(void) {
+    gSpawning = NO;
 }
 
 #else
 
-void OCMWasiStreamsInstall(void) {}
+void OCMIosSystemFixesInstall(void) {}
+void OCMIosSystemFixesBeginSpawn(void) {}
+void OCMIosSystemFixesEndSpawn(void) {}
 
 #endif
