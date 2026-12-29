@@ -1,13 +1,10 @@
 #import "BashShellShim.h"
-#import "OCMFdProbe.h"
+#import "BashWasiStreams.h"
 #import <ios_system/ios_system.h>
 
 #include <errno.h>
 #include <execinfo.h>
-#include <fcntl.h>
 #include <pthread.h>
-#include <sched.h>
-#include <sys/stat.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -63,7 +60,10 @@ static void OCMBashSetup(void) {
         sigemptyset(&stop.sa_mask);
         stop.sa_flags = 0;
         sigaction(SIGUSR1, &stop, NULL);
-        OCMFdProbeInstall();
+        // The WebAssembly layer of ios_system addresses the standard descriptors of a command
+        // wrongly in two of its calls; the sooner the correction is in place, the fewer
+        // commands run without it.
+        OCMWasiStreamsInstall();
     });
 }
 
@@ -204,67 +204,11 @@ static void OCMBashArmCrashReporter(void) {
     }
 }
 
-// MARK: - fd watch (diagnostics)
-
-typedef struct {
-    FILE *input;
-    int fds[3];
-    _Atomic(int) *done;
-} OCMBashWatch;
-
-static void *OCMBashWatchMain(void *argument) {
-    OCMBashWatch *watch = (OCMBashWatch *)argument;
-    int lastFD[3] = {-2, -2, -2};
-    int lastFileno = -2;
-    int reported = 0;
-    long samples = 0;
-    for (int spins = 0; spins < 40000 && reported < 12; spins++) {
-        if (atomic_load(watch->done)) break;
-        samples++;
-        int fdflags[3], fl[3], types[3];
-        for (int i = 0; i < 3; i++) {
-            fdflags[i] = fcntl(watch->fds[i], F_GETFD);
-            fl[i] = fcntl(watch->fds[i], F_GETFL);
-            struct stat st;
-            types[i] = fstat(watch->fds[i], &st) == 0 ? (int)(st.st_mode & S_IFMT) : -1;
-        }
-        int fno = watch->input != NULL ? fileno(watch->input) : -2;
-        BOOL changed = NO;
-        for (int i = 0; i < 3; i++) {
-            int key = fdflags[i] * 100000 + (fl[i] + 1) * 100 + (types[i] + 1);
-            if (key != lastFD[i]) { changed = YES; lastFD[i] = key; }
-        }
-        if (fno != lastFileno) { changed = YES; lastFileno = fno; }
-        if (changed) {
-            NSLog(@"[fdwatch] sample %ld: fds %d/%d/%d F_GETFD %d %d %d F_GETFL %d %d %d type %d %d %d; fileno(stdin FILE*)=%d",
-                  samples, watch->fds[0], watch->fds[1], watch->fds[2], fdflags[0], fdflags[1], fdflags[2],
-                  fl[0], fl[1], fl[2], types[0], types[1], types[2], fno);
-            reported++;
-        }
-        sched_yield();
-    }
-    NSLog(@"[fdwatch] done after %ld samples", samples);
-    free(watch);
-    return NULL;
-}
-
-static void OCMBashStartWatch(FILE *input, FILE *output, FILE *error, _Atomic(int) *done) {
-    OCMBashWatch *watch = malloc(sizeof(OCMBashWatch));
-    watch->input = input;
-    watch->fds[0] = fileno(input);
-    watch->fds[1] = fileno(output);
-    watch->fds[2] = fileno(error);
-    watch->done = done;
-    pthread_t thread;
-    if (pthread_create(&thread, NULL, OCMBashWatchMain, watch) == 0) pthread_detach(thread);
-    else free(watch);
-}
-
 // MARK: - Streams and environment
 
 static FILE *OCMBashStreamForDescriptor(int32_t descriptor, const char *mode, const char *fallbackMode) {
     if (descriptor >= 0) {
-        int copy = fcntl(descriptor, F_DUPFD, 256);
+        int copy = dup(descriptor);
         if (copy >= 0) {
             FILE *stream = fdopen(copy, mode);
             if (stream != NULL) return stream;
@@ -345,7 +289,6 @@ static void *OCMBashJoinMain(void *argument) {
     int32_t _rawStatus;
     _Atomic(int) _stopSignal;
     _Atomic(int) _joined;
-    _Atomic(int) _watchDone;
     pthread_t _owner;
     // Whether ios_system left the command's thread joinable: it keeps the first thread of a
     // session ("the last thread") to be joined later and detaches the others. Joining it
@@ -373,8 +316,6 @@ static void *OCMBashJoinMain(void *argument) {
         _joinable = joinable;
         atomic_store(&_stopSignal, 0);
         atomic_store(&_joined, 0);
-        atomic_store(&_watchDone, 0);
-        OCMBashStartWatch(input, output, error, &_watchDone);
     }
     return self;
 }
@@ -459,15 +400,8 @@ static void *OCMBashJoinMain(void *argument) {
     BOOL abandoned = NO;
     BOOL lost = NO;
     pthread_t thread = 0;
-    int probeFD = _input != NULL ? fileno(_input) : -1;
-    int probeSpins = 0;
     for (;;) {
         thread = ios_getThreadId(_processID);
-        if (probeFD >= 0 && (probeSpins++ % 50) == 0) {
-            int flags = fcntl(probeFD, F_GETFL);
-            int fdflags = fcntl(probeFD, F_GETFD);
-            NSLog(@"[fd] wait pid %d: stdin fd %d -> F_GETFL %d (%s) F_GETFD %d", _processID, probeFD, flags, flags < 0 ? strerror(errno) : "ok", fdflags);
-        }
         if ((intptr_t)thread == 0) break;
         // A short command ends before ios_system returns, and its cleanup clears the
         // session's "last thread" before the spawner could read it: the thread is taken
@@ -517,8 +451,6 @@ static void *OCMBashJoinMain(void *argument) {
         }
     }
 
-    atomic_store(&_watchDone, 1);
-    usleep(2000);  // the watcher must be done with the FILE* before it is closed
     [_lock lock];
     if (abandoned) {
         _abandoned = YES;
@@ -562,7 +494,6 @@ static void *OCMBashJoinMain(void *argument) {
     [_lock unlock];
 
     // The command's cleanup has finished; its streams and session are ours to release.
-    NSLog(@"[fd] wait pid %d: closing %d %d %d", _processID, _input ? fileno(_input) : -1, _output ? fileno(_output) : -1, _error ? fileno(_error) : -1);
     if (_input != NULL) { fclose(_input); _input = NULL; }
     if (_output != NULL) { fclose(_output); _output = NULL; }
     if (_error != NULL) { fclose(_error); _error = NULL; }
@@ -584,14 +515,12 @@ OCMBashSystemProcess *OCMBashSpawn(NSArray<NSString *> *argv,
                                    int32_t standardError) {
     if (argv.count == 0 || argv[0].length == 0) return nil;
     OCMBashSetup();
-    NSLog(@"[fd] spawn %@: request fds %d %d %d", argv[0], standardInput, standardOutput, standardError);
     OCMBashArmCrashReporter();
     NSString *commandLine = OCMBashCommandLine(argv);
     NSDictionary<NSString *, NSString *> *wanted = OCMBashParseEnvironment(environment);
     FILE *input = OCMBashStreamForDescriptor(standardInput, "rb", "rb");
     FILE *output = OCMBashStreamForDescriptor(standardOutput, "wb", "wb");
     FILE *error = OCMBashStreamForDescriptor(standardError, "wb", "wb");
-    NSLog(@"[fd] spawn %@: dup fds %d %d %d", argv[0], input ? fileno(input) : -1, output ? fileno(output) : -1, error ? fileno(error) : -1);
     if (input == NULL || output == NULL || error == NULL) {
         if (input != NULL) fclose(input);
         if (output != NULL) fclose(output);

@@ -1625,7 +1625,6 @@ extension BashInterpreter {
                 lseek(fileFD, 0, SEEK_SET)
                 tempFiles.append((tempPath, fileFD, nil))
                 openedFds.append(fileFD)
-                FileHandle.standardError.write(Data("[fd] materialized stdin fd \(fileFD) in pid \(getpid())\n".utf8))
                 return fileFD
             }
             return -1
@@ -1671,10 +1670,7 @@ extension BashInterpreter {
         }
         let cleanup = {
             for fd in fdsToClose {
-                if fd >= 0 {
-                    FileHandle.standardError.write(Data("[fd] prepared cleanup closing \(fd)\n".utf8))
-                    systemClose(fd)
-                }
+                if fd >= 0 { systemClose(fd) }
             }
             for file in files {
                 unlink(file.path)

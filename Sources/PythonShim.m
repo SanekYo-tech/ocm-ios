@@ -1114,7 +1114,6 @@ static NSString *runJob(NSString *command, NSString *cwd, NSString *input, int *
     capturePath = [NSTemporaryDirectory() stringByAppendingPathComponent:
                    [NSString stringWithFormat:@"ocm-py-%@.txt", NSUUID.UUID.UUIDString]];
     captureFd = open(capturePath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    NSLog(@"[fd] python captureFd=%d", captureFd);
     if (captureFd < 0) {
         capturePath = nil;
         result = [NSString stringWithFormat:@"python3: cannot create output file: %s\n", strerror(errno)];
@@ -1187,7 +1186,7 @@ cleanup:
         pGILRelease(gilState);
         haveGil = NO;
     }
-    if (captureFd >= 0) { NSLog(@"[fd] python closing captureFd=%d", captureFd); close(captureFd); }
+    if (captureFd >= 0) close(captureFd);
     if (capturePath) {
         if (result.length == 0) result = readCapture(capturePath);
         [[NSFileManager defaultManager] removeItemAtPath:capturePath error:nil];
